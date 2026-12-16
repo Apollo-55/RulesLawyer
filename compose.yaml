@@ -1,0 +1,20 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    container_name: ruleslawyer-postgres
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-ruleslawyer}
+      POSTGRES_USER: ${POSTGRES_USER:-ruleslawyer}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ruleslawyer}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - ruleslawyer_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-ruleslawyer} -d ${POSTGRES_DB:-ruleslawyer}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  ruleslawyer_pgdata:

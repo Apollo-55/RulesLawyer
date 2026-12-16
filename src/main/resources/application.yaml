@@ -2,20 +2,18 @@ spring:
   application:
     name: RulesLawyer
   datasource:
-    url: jdbc:h2:file:./data/ruleslawyer;AUTO_SERVER=TRUE
-    driver-class-name: org.h2.Driver
-    username: sa
-    password:
-  h2:
-    console:
-      enabled: true
+    url: jdbc:postgresql://${POSTGRES_HOST:localhost}:${POSTGRES_PORT:5432}/${POSTGRES_DB:ruleslawyer}
+    username: ${POSTGRES_USER:ruleslawyer}
+    password: ${POSTGRES_PASSWORD:ruleslawyer}
   jpa:
     hibernate:
-      ddl-auto: update
-    show-sql: true
+      ddl-auto: validate
+    show-sql: ${RULESLAWYER_SHOW_SQL:false}
     properties:
       hibernate:
         format_sql: true
+  flyway:
+    enabled: true
   servlet:
     multipart:
       max-file-size: 50MB
@@ -25,9 +23,62 @@ spring:
       server:
         name: rules-lawyer
         version: 0.0.1
+        protocol: STATELESS
+    model:
+      chat: none
+      image: none
+      moderation: none
+      decision: none
+      audio:
+        speech: none
+        transcription: none
+      embedding: ${RULESLAWYER_EMBEDDING_PROVIDER:transformers}
+    embedding:
+      transformer:
+        onnx:
+          model-uri: ${RULESLAWYER_TRANSFORMER_MODEL_URI:https://huggingface.co/Xenova/multilingual-e5-small/resolve/main/onnx/model.onnx}
+        tokenizer:
+          uri: ${RULESLAWYER_TRANSFORMER_TOKENIZER_URI:https://huggingface.co/Xenova/multilingual-e5-small/resolve/main/tokenizer.json}
+        cache:
+          enabled: true
+          directory: ${RULESLAWYER_TRANSFORMER_CACHE_DIR:./data/model-cache}
+    google:
+      genai:
+        embedding:
+          api-key: ${GEMINI_API_KEY:${GOOGLE_API_KEY:disabled}}
+          text:
+            options:
+              model: gemini-embedding-001
+              dimensions: 384
+    openai:
+      api-key: ${OPENAI_API_KEY:disabled}
+      embedding:
+        options:
+          model: text-embedding-3-small
+          dimensions: 384
 
+---
+spring:
+  ai:
+    model:
+      embedding:
+        text: ${RULESLAWYER_EMBEDDING_PROVIDER:transformers}
+
+---
 management:
   endpoints:
     web:
       exposure:
         include: health,info
+
+ruleslawyer:
+  storage:
+    markdown-dir: ./data/markdown
+  embedding:
+    dimensions: 384
+    batch-size: 64
+  search:
+    rrf-k: 60
+    fts-weight: 1.0
+    vector-weight: 1.2
+    candidate-limit: 60

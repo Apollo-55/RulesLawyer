@@ -1,8 +1,8 @@
 package io.github.apollo55.ruleslawyer.rulebook.dto;
 
-public record RulePageResponse(
+public record RulebookMarkdownResponse(
         Long rulebookId,
         String rulebookTitle,
-        int pageNumber,
+        String fileName,
         String content
 ) {}

@@ -1,13 +1,54 @@
 spring:
-  datasource:
-    url: jdbc:h2:mem:ruleslawyer-test;DB_CLOSE_DELAY=-1
-    driver-class-name: org.h2.Driver
-    username: sa
-    password:
-  h2:
-    console:
-      enabled: false
+  application:
+    name: RulesLawyer
   jpa:
     hibernate:
-      ddl-auto: create-drop
+      ddl-auto: validate
     show-sql: false
+  flyway:
+    enabled: true
+  servlet:
+    multipart:
+      max-file-size: 50MB
+      max-request-size: 50MB
+  ai:
+    mcp:
+      server:
+        name: rules-lawyer
+        version: 0.0.1
+        protocol: STATELESS
+    model:
+      chat: none
+      image: none
+      moderation: none
+      decision: none
+      audio:
+        speech: none
+        transcription: none
+      embedding: none
+    google:
+      genai:
+        embedding:
+          api-key: disabled
+    openai:
+      api-key: disabled
+
+---
+spring:
+  ai:
+    model:
+      embedding:
+        text: none
+
+---
+ruleslawyer:
+  storage:
+    markdown-dir: ${java.io.tmpdir}/ruleslawyer-test-markdown
+  embedding:
+    dimensions: 384
+    batch-size: 64
+  search:
+    rrf-k: 60
+    fts-weight: 1.0
+    vector-weight: 1.2
+    candidate-limit: 60

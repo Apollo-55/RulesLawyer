@@ -9,6 +9,7 @@ public record RulebookSummary(
         String title,
         String gameSystem,
         int pageCount,
+        String embeddingModel,
         Instant createdAt
 ) {
     public static RulebookSummary from(Rulebook rulebook) {
@@ -17,6 +18,7 @@ public record RulebookSummary(
                 rulebook.getTitle(),
                 rulebook.getGameSystem(),
                 rulebook.getPageCount(),
+                rulebook.getEmbeddingModel(),
                 rulebook.getCreatedAt()
         );
     }
