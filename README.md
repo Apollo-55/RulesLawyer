@@ -4,6 +4,11 @@
 
 Instead of relying on an AI assistant's fuzzy memory of game rules, RulesLawyer lets you upload your own PDF or Markdown rulebooks, preserves their chapter hierarchy, and makes every rule, spell, statblock, and table searchable via both a **REST API** and **MCP tools** for LLM assistants.
 
+> [!WARNING]
+> **Unsecured Endpoints & Copyright Notice:** All REST endpoints (`/api/rulebooks/**`) and MCP tools currently have **no authentication or authorization**. Anyone who can reach the server can upload, delete, or re-embed rulebooks and **easily download the full converted Markdown** of any stored book via `GET /api/rulebooks/{rulebookId}/markdown`.
+>
+> **Do not upload copyrighted or commercially licensed material** unless the instance is strictly private. Keep the default `127.0.0.1` localhost binding or place an authenticated TLS reverse proxy (e.g., Caddy, Nginx, Authelia) in front of the service until built-in authentication is implemented.
+
 ---
 
 ## How It Works

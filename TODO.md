@@ -7,6 +7,11 @@
 - [x] Implement Hybrid Search combining FTS and `pgvector` cosine similarity via Reciprocal Rank Fusion (RRF) plus `sectionTitle` / `sectionPath` boosting.
 - [x] Integrate Spring AI `EmbeddingModel` for batch embedding generation during rulebook import and re-embedding endpoints.
 
+## Next (Phase 3 — Security & Authentication)
+- [ ] Add authentication & authorization (Spring Security — e.g., API keys / Bearer tokens or OAuth2) across all REST (`/api/rulebooks/**`) and MCP endpoints.
+- [ ] Separate read/search permissions from admin/write actions (upload, delete, `re-embed`, and full `GET /api/rulebooks/{rulebookId}/markdown` export) to protect licensed content from unauthorized downloading or tampering.
+- [ ] Add rate limiting and audit logging for uploads, deletions, and full-document downloads.
+
 ## Future Upgrades (Long-Term)
 - **Docling (`docling-serve` Docker sidecar):** Add an alternative `RulebookExtractor` implementation (`DoclingRulebookExtractor`), switchable via configuration property (e.g. `ruleslawyer.extractor=opendataloader|docling`), for complex multi-column RPG layouts, nested statblocks, and OCR/scanned PDFs.
 - **Cloud PDF-to-Markdown APIs (LlamaParse, Mistral OCR, etc.):** Optional `RulebookExtractor` implementation for offloading difficult layouts or scanned documents to managed APIs.
