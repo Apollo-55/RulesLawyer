@@ -1,0 +1,33 @@
+# Copy to compose.override.yaml (gitignored) to customize RulesLawyer without editing compose.yaml:
+#   cp compose.override.example.yaml compose.override.yaml
+
+services:
+  postgres:
+    environment:
+      POSTGRES_PASSWORD: change-me-strong-password
+    # Uncomment for local development when running `./mvnw spring-boot:run` from host:
+    # ports:
+    #   - "127.0.0.1:5432:5432"
+
+  ruleslawyer:
+    environment:
+      POSTGRES_PASSWORD: change-me-strong-password
+
+      # --- Profile A (Recommended for 8 GB CPU VM): Google Gemini (~380 MB RSS) ---
+      RULESLAWYER_EMBEDDING_PROVIDER: google-genai
+      GEMINI_API_KEY: your-gemini-api-key-here
+
+      # --- Profile B (100% Local Offline ONNX, quantized INT8) ---
+      # Also increase `mem_limit: 3072m` below for large PDFs.
+      # RULESLAWYER_EMBEDDING_PROVIDER: transformers
+      # RULESLAWYER_TRANSFORMER_MODEL_URI: https://huggingface.co/Xenova/multilingual-e5-small/resolve/main/onnx/model_quantized.onnx
+      # RULESLAWYER_TRANSFORMER_TOKENIZER_URI: https://huggingface.co/Xenova/multilingual-e5-small/resolve/main/tokenizer.json
+      # RULESLAWYER_EMBEDDING_BATCH_SIZE: 8
+      # JAVA_TOOL_OPTIONS: -Xmx1024m -XX:+UseG1GC -XX:+ExitOnOutOfMemoryError
+
+      # --- Profile C (OpenAI Cloud Embeddings) ---
+      # RULESLAWYER_EMBEDDING_PROVIDER: openai
+      # OPENAI_API_KEY: your-openai-api-key-here
+
+    # Uncomment when using Profile B (Local ONNX):
+    # mem_limit: 3072m

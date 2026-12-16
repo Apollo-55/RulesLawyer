@@ -1,0 +1,17 @@
+.git
+.gitignore
+.idea
+*.iml
+target
+data
+.env
+.env.*
+docs
+deploy
+README.md
+TODO.md
+HELP.md
+compose.yaml
+Dockerfile
+.dockerignore
+src/test/resources/SRD_CC_v5.2.1.pdf

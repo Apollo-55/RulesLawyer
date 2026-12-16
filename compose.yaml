@@ -1,20 +1,52 @@
 services:
   postgres:
-    image: pgvector/pgvector:pg17
+    image: docker.io/pgvector/pgvector:pg17
     container_name: ruleslawyer-postgres
+    restart: unless-stopped
+    mem_limit: 1536m
+    command: postgres -c shared_buffers=256MB -c effective_cache_size=768MB -c work_mem=16MB -c max_connections=50
     environment:
-      POSTGRES_DB: ${POSTGRES_DB:-ruleslawyer}
-      POSTGRES_USER: ${POSTGRES_USER:-ruleslawyer}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ruleslawyer}
-    ports:
-      - "${POSTGRES_PORT:-5432}:5432"
+      POSTGRES_DB: ruleslawyer
+      POSTGRES_USER: ruleslawyer
+      POSTGRES_PASSWORD: ruleslawyer
     volumes:
       - ruleslawyer_pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-ruleslawyer} -d ${POSTGRES_DB:-ruleslawyer}"]
+      test: ["CMD-SHELL", "pg_isready -U ruleslawyer -d ruleslawyer"]
       interval: 5s
       timeout: 5s
       retries: 10
 
+  ruleslawyer:
+    build: .
+    image: ruleslawyer:latest
+    container_name: ruleslawyer-app
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    mem_limit: 1024m
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_DB: ruleslawyer
+      POSTGRES_USER: ruleslawyer
+      POSTGRES_PASSWORD: ruleslawyer
+      RULESLAWYER_EMBEDDING_PROVIDER: none
+      JAVA_TOOL_OPTIONS: -Xmx512m -XX:+UseG1GC -XX:+ExitOnOutOfMemoryError
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ruleslawyer_markdown:/app/data/markdown
+      - ruleslawyer_model_cache:/app/data/model-cache
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8080/actuator/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      start_period: 60s
+      retries: 5
+
 volumes:
   ruleslawyer_pgdata:
+  ruleslawyer_markdown:
+  ruleslawyer_model_cache:

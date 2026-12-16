@@ -241,6 +241,7 @@ public class ChunkEmbeddingService {
                     getEnvProperty("spring.ai.embedding.transformer.tokenizer.uri")
             );
             case "google-genai" -> firstNonBlank(
+                    getEnvProperty("spring.ai.google.genai.embedding.text.model"),
                     getEnvProperty("spring.ai.google.genai.embedding.text.options.model"),
                     getEnvProperty("spring.ai.google.genai.embedding.options.model")
             );

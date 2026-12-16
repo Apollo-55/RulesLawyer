@@ -1,0 +1,4 @@
+[Unit]
+Description=RulesLawyer ONNX model cache volume
+
+[Volume]

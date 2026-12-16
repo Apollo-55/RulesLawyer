@@ -47,9 +47,8 @@ spring:
         embedding:
           api-key: ${GEMINI_API_KEY:${GOOGLE_API_KEY:disabled}}
           text:
-            options:
-              model: gemini-embedding-001
-              dimensions: 384
+            model: ${RULESLAWYER_GEMINI_MODEL:gemini-embedding-001}
+            dimensions: 384
     openai:
       api-key: ${OPENAI_API_KEY:disabled}
       embedding:
@@ -73,10 +72,10 @@ management:
 
 ruleslawyer:
   storage:
-    markdown-dir: ./data/markdown
+    markdown-dir: ${RULESLAWYER_MARKDOWN_DIR:./data/markdown}
   embedding:
     dimensions: 384
-    batch-size: 64
+    batch-size: ${RULESLAWYER_EMBEDDING_BATCH_SIZE:64}
   search:
     rrf-k: 60
     fts-weight: 1.0

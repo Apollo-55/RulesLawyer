@@ -1,0 +1,23 @@
+[Unit]
+Description=RulesLawyer PostgreSQL (pgvector 17)
+After=network-online.target
+
+[Container]
+Image=docker.io/pgvector/pgvector:pg17
+ContainerName=ruleslawyer-postgres
+Network=ruleslawyer.network
+EnvironmentFile=%h/.config/ruleslawyer/ruleslawyer.env
+Volume=ruleslawyer-pgdata.volume:/var/lib/postgresql/data:Z
+Exec=postgres -c shared_buffers=256MB -c effective_cache_size=768MB -c work_mem=16MB -c max_connections=50
+Memory=1536M
+HealthCmd=pg_isready -U $${POSTGRES_USER:-ruleslawyer} -d $${POSTGRES_DB:-ruleslawyer}
+HealthInterval=5s
+HealthTimeout=5s
+HealthRetries=10
+
+[Service]
+Restart=on-failure
+TimeoutStartSec=120
+
+[Install]
+WantedBy=default.target

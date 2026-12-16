@@ -1,0 +1,28 @@
+[Unit]
+Description=RulesLawyer Application & MCP Server
+After=ruleslawyer-postgres.service
+Requires=ruleslawyer-postgres.service
+
+[Container]
+Image=localhost/ruleslawyer:latest
+ContainerName=ruleslawyer-app
+Network=ruleslawyer.network
+EnvironmentFile=%h/.config/ruleslawyer/ruleslawyer.env
+Environment=POSTGRES_HOST=ruleslawyer-postgres
+Environment=POSTGRES_PORT=5432
+PublishPort=127.0.0.1:8080:8080
+Volume=ruleslawyer-markdown.volume:/app/data/markdown:Z
+Volume=ruleslawyer-model-cache.volume:/app/data/model-cache:Z
+Memory=1024M
+HealthCmd=curl -fsS http://localhost:8080/actuator/health || exit 1
+HealthInterval=15s
+HealthTimeout=5s
+HealthRetries=5
+HealthStartPeriod=60s
+
+[Service]
+Restart=on-failure
+TimeoutStartSec=120
+
+[Install]
+WantedBy=default.target

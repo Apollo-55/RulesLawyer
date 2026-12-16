@@ -1,6 +1,12 @@
 HELP.md
 target/
 data/
+.env
+.env.*
+!.env.example
+!*.env.example
+compose.override.yaml
+compose.override.yml
 .mvn/wrapper/maven-wrapper.jar
 !**/src/main/**/target/
 !**/src/test/**/target/

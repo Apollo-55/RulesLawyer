@@ -1,0 +1,5 @@
+[Unit]
+Description=RulesLawyer internal Podman network
+
+[Network]
+NetworkName=ruleslawyer
