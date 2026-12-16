@@ -235,9 +235,10 @@ Integration and E2E tests spin up a `pgvector/pgvector:pg17` container automatic
 
 ---
 
-## Further Documentation & Attribution
+## Further Documentation, License & Attribution
 
 - [Architecture & Mermaid Diagrams (`docs/ARCHITECTURE.md`)](docs/ARCHITECTURE.md) – System architecture, ingestion pipelines, hybrid RRF SQL flow, database ER diagram, and complete REST & MCP specifications.
 - [Podman Quadlet Setup (`deploy/quadlet/README.md`)](deploy/quadlet/README.md) – Rootless systemd container deployment for Linux VMs.
 - [Roadmap & Backlog (`TODO.md`)](TODO.md) – Completed milestones and planned future upgrades (Docling sidecar, cloud OCR, in-place Markdown re-indexing).
-- [Attribution Notice (`NOTICE.md`)](NOTICE.md) – Creative Commons Attribution 4.0 notice for the included SRD 5.2.1 test material.
+- [License (`LICENSE`)](LICENSE) – RulesLawyer source code is licensed under the **MIT License**.
+- [Attribution Notice (`NOTICE.md`)](NOTICE.md) – Creative Commons Attribution 4.0 (CC-BY-4.0) notice for the included SRD 5.2.1 test material.
