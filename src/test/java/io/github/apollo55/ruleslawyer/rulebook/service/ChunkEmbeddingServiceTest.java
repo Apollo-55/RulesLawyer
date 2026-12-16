@@ -183,6 +183,45 @@ class ChunkEmbeddingServiceTest {
     }
 
     @Test
+    void supportsOneBasedEmbeddingIndicesLikeTransformersEmbeddingModel() {
+        EmbeddingModel oneBasedModel = new EmbeddingModel() {
+            @Override
+            public EmbeddingResponse call(EmbeddingRequest request) {
+                List<String> instructions = request.getInstructions();
+                List<Embedding> embeddings = new ArrayList<>(instructions.size());
+                for (int i = instructions.size() - 1; i >= 0; i--) {
+                    float[] vec = new float[384];
+                    vec[0] = instructions.get(i).hashCode();
+                    embeddings.add(new Embedding(vec, i + 1));
+                }
+                return new EmbeddingResponse(embeddings);
+            }
+
+            @Override
+            public float[] embed(Document document) {
+                return new float[384];
+            }
+        };
+
+        EmbeddingProperties props = new EmbeddingProperties();
+        props.setBatchSize(2);
+        ChunkEmbeddingService service = new ChunkEmbeddingService(providerOf(oneBasedModel), props, new MockEnvironment());
+
+        float[] queryVec = service.embedQuery("falling");
+        assertThat(queryVec[0]).isEqualTo("falling".hashCode());
+
+        List<float[]> chunkVecs = service.embedChunks(List.of(
+                new ChunkEmbeddingInput(1L, "S1", "one"),
+                new ChunkEmbeddingInput(2L, "S2", "two"),
+                new ChunkEmbeddingInput(3L, "S3", "three")
+        ));
+        assertThat(chunkVecs).hasSize(3);
+        assertThat(chunkVecs.get(0)[0]).isEqualTo("Section: S1\n\none".hashCode());
+        assertThat(chunkVecs.get(1)[0]).isEqualTo("Section: S2\n\ntwo".hashCode());
+        assertThat(chunkVecs.get(2)[0]).isEqualTo("Section: S3\n\nthree".hashCode());
+    }
+
+    @Test
     void rejectsWrongDimensionsAndBlankQueries() {
         EmbeddingModel wrongDimModel = recordingModel(128, new ArrayList<>());
         ChunkEmbeddingService service = new ChunkEmbeddingService(

@@ -122,28 +122,33 @@ public class RulebookService {
         Rulebook saved = rulebookRepository.saveAndFlush(rulebook);
 
         String markdownFile = markdownStorageService.save(saved.getId(), saved.getTitle(), markdown);
-        saved.setMarkdownFile(markdownFile);
+        try {
+            saved.setMarkdownFile(markdownFile);
 
-        for (SectionMapping mapping : mappings) {
-            RulebookSection persistedSection = mapping.entity();
-            MarkdownDocumentParser.ParsedSection parsedSection = mapping.parsed();
-            for (MarkdownDocumentParser.ParsedChunk parsedChunk : parsedSection.chunks()) {
-                saved.addChunk(new RuleChunk(
-                        parsedChunk.pageNumber(),
-                        parsedChunk.chunkIndex(),
-                        persistedSection,
-                        persistedSection.getTitle(),
-                        persistedSection.getSectionPath(),
-                        parsedChunk.content()
-                ));
+            for (SectionMapping mapping : mappings) {
+                RulebookSection persistedSection = mapping.entity();
+                MarkdownDocumentParser.ParsedSection parsedSection = mapping.parsed();
+                for (MarkdownDocumentParser.ParsedChunk parsedChunk : parsedSection.chunks()) {
+                    saved.addChunk(new RuleChunk(
+                            parsedChunk.pageNumber(),
+                            parsedChunk.chunkIndex(),
+                            persistedSection,
+                            persistedSection.getTitle(),
+                            persistedSection.getSectionPath(),
+                            parsedChunk.content()
+                    ));
+                }
             }
-        }
 
-        saved = rulebookRepository.saveAndFlush(saved);
-        if (chunkEmbeddingService.isEnabled()) {
-            embedAndStoreChunks(saved, saved.getChunks());
+            saved = rulebookRepository.saveAndFlush(saved);
+            if (chunkEmbeddingService.isEnabled()) {
+                embedAndStoreChunks(saved, saved.getChunks());
+            }
+            return RulebookSummary.from(saved);
+        } catch (RuntimeException e) {
+            markdownStorageService.deleteIfExists(markdownFile);
+            throw e;
         }
-        return RulebookSummary.from(saved);
     }
 
     private String embedAndStoreChunks(Rulebook rulebook, List<RuleChunk> chunks) {

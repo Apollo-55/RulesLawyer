@@ -138,15 +138,30 @@ public class ChunkEmbeddingService {
             boolean allIndexed = results.stream().allMatch(e -> e.getIndex() != null);
             float[][] ordered = new float[batch.size()][];
             if (allIndexed) {
+                int minIdx = Integer.MAX_VALUE;
+                int maxIdx = Integer.MIN_VALUE;
                 for (Embedding embedding : results) {
                     int idx = embedding.getIndex();
-                    if (idx < 0 || idx >= batch.size()) {
-                        throw new IllegalStateException("Embedding index out of bounds: " + idx);
+                    minIdx = Math.min(minIdx, idx);
+                    maxIdx = Math.max(maxIdx, idx);
+                }
+                final int baseIndex;
+                if (minIdx == 0 && maxIdx == batch.size() - 1) {
+                    baseIndex = 0;
+                } else if (minIdx == 1 && maxIdx == batch.size()) {
+                    // Spring AI's TransformersEmbeddingModel emits 1-based indices via AtomicInteger.incrementAndGet()
+                    baseIndex = 1;
+                } else {
+                    throw new IllegalStateException(
+                            "Embedding index out of bounds: min=" + minIdx + ", max=" + maxIdx + ", batchSize=" + batch.size()
+                    );
+                }
+                for (Embedding embedding : results) {
+                    int zeroBased = embedding.getIndex() - baseIndex;
+                    if (ordered[zeroBased] != null) {
+                        throw new IllegalStateException("Duplicate embedding index: " + embedding.getIndex());
                     }
-                    if (ordered[idx] != null) {
-                        throw new IllegalStateException("Duplicate embedding index: " + idx);
-                    }
-                    ordered[idx] = validateVector(embedding.getOutput(), expectedDimensions);
+                    ordered[zeroBased] = validateVector(embedding.getOutput(), expectedDimensions);
                 }
             } else {
                 for (int i = 0; i < results.size(); i++) {
