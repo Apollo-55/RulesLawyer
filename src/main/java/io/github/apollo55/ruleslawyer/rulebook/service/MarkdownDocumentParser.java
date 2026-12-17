@@ -1,6 +1,7 @@
 package io.github.apollo55.ruleslawyer.rulebook.service;
 
 import org.springframework.stereotype.Component;
+import org.springframework.stereotype.Service;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -10,19 +11,49 @@ import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-@Component
+/**
+ * Parses Markdown documents into heading-delimited sections and size-bounded text chunks.
+ *
+ * <p>Recognizes ATX headings ({@code #} through {@code ######}) to build a hierarchical
+ * section path (e.g. {@code "Chapter 1 > Combat"}), tracks page numbers from embedded
+ * {@code <!-- page: N -->} markers, and ignores headings or page markers inside fenced
+ * code blocks ({@code ```} or {@code ~~~}). Each section's content blocks are delegated
+ * to {@link TextChunker} for chunking.
+ */
+@Service
 public class MarkdownDocumentParser {
 
+    /** Maximum character length of a parsed section's {@link ParsedSection#title()}. */
     static final int MAX_TITLE_LENGTH = 500;
+
+    /** Maximum character length of a parsed section's {@link ParsedSection#sectionPath()}. */
     static final int MAX_SECTION_PATH_LENGTH = 1000;
+
 
     private static final Pattern PAGE_MARKER = Pattern.compile("^\\s*<!--\\s*page:\\s*(\\d+)\\s*-->\\s*$");
     private static final Pattern ATX_HEADING = Pattern.compile("^(#{1,6})\\s+(.+?)\\s*#*\\s*$");
     private static final String DEFAULT_PREAMBLE_TITLE = "Introduction";
     private static final String DEFAULT_FALLBACK_TITLE = "Document";
 
+    /**
+     * Top-level result of parsing a Markdown document.
+     *
+     * @param sections ordered list of parsed sections; empty if the input contains no content
+     */
     public record ParsedDocument(List<ParsedSection> sections) {}
 
+    /**
+     * A single heading-delimited section (or preamble/fallback section) within a parsed document.
+     *
+     * @param sectionIndex 0-based position of this section in the document
+     * @param level        ATX heading depth ({@code 1}–{@code 6}), or {@code 1} for preamble/fallback sections
+     * @param title        section title, truncated to {@code MAX_TITLE_LENGTH} characters
+     * @param sectionPath  hierarchical {@code " > "}-joined heading path, truncated to
+     *                     {@code MAX_SECTION_PATH_LENGTH} characters
+     * @param startPage    lowest observed page number for this section, or {@code null} if no page markers exist
+     * @param endPage      highest observed page number for this section, or {@code null} if no page markers exist
+     * @param chunks       ordered chunks produced for this section
+     */
     public record ParsedSection(
             int sectionIndex,
             int level,
@@ -33,18 +64,53 @@ public class MarkdownDocumentParser {
             List<ParsedChunk> chunks
     ) {}
 
+    /**
+     * A single text chunk belonging to a {@link ParsedSection}.
+     *
+     * @param chunkIndex 0-based document-wide index of this chunk across all sections
+     * @param pageNumber page number where the chunk starts, or {@code null} if unknown
+     * @param content    chunk text content
+     */
     public record ParsedChunk(int chunkIndex, Integer pageNumber, String content) {}
 
     private final TextChunker textChunker;
 
+    /**
+     * Creates a parser that uses the given {@link TextChunker} to split section blocks into chunks.
+     *
+     * @param textChunker chunker used to split each section's paged blocks
+     */
     public MarkdownDocumentParser(TextChunker textChunker) {
         this.textChunker = textChunker;
     }
 
+    /**
+     * Parses a Markdown document using the default maximum chunk size of 900 characters.
+     *
+     * @param markdown      raw Markdown text to parse; may be {@code null} or blank
+     * @param fallbackTitle title used when the document contains no explicit headings;
+     *                      defaults to {@code "Document"} if {@code null} or blank
+     * @return parsed document containing its ordered sections, or an empty section list if input is blank
+     * @see #parse(String, String, int)
+     */
     public ParsedDocument parse(String markdown, String fallbackTitle) {
         return parse(markdown, fallbackTitle, TextChunker.DEFAULT_MAX_CHARS);
     }
 
+    /**
+     * Parses a Markdown document into sections split at headings and subheadings,
+     * then chunks each section's content.
+     *
+     * <p>Content appearing before the first heading is placed in an {@code "Introduction"}
+     * preamble section. If the document has no headings at all, a single section titled
+     * with {@code fallbackTitle} (or {@code "Document"} if blank) is created.
+     *
+     * @param markdown      raw Markdown text to parse; returns an empty document if {@code null} or blank
+     * @param fallbackTitle title used when the document has no explicit headings;
+     *                      defaults to {@code "Document"} if {@code null} or blank
+     * @param maxChunkChars maximum number of characters per generated chunk
+     * @return a {@link ParsedDocument} containing the ordered list of parsed sections
+     */
     public ParsedDocument parse(String markdown, String fallbackTitle, int maxChunkChars) {
         if (markdown == null || markdown.isBlank()) {
             return new ParsedDocument(List.of());
@@ -109,6 +175,10 @@ public class MarkdownDocumentParser {
         return new ParsedDocument(sections);
     }
 
+    /**
+     * Splits the raw Markdown line by line into {@link SectionDraft}s, tracking the active
+     * heading hierarchy, current page marker, and fenced code blocks.
+     */
     private List<SectionDraft> splitIntoSections(String markdown) {
         List<SectionDraft> drafts = new ArrayList<>();
         Deque<HeadingNode> headingStack = new ArrayDeque<>();

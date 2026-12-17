@@ -15,6 +15,16 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 
+/**
+ * Generates vector embeddings for search queries and rulebook chunks using Spring AI's
+ * {@link EmbeddingModel}.
+ *
+ * <p>Embedding support is resolved lazily via {@link ObjectProvider} so the service degrades
+ * gracefully when no {@link EmbeddingModel} bean is configured. Inputs are formatted with
+ * model-appropriate prefixes (defaulting to E5 {@code "query: "} / {@code "passage: "}
+ * prefixes when a Transformers E5 model is active), processed in configured batches, and
+ * validated against {@link EmbeddingProperties#getDimensions()}.
+ */
 @Service
 public class ChunkEmbeddingService {
 
@@ -28,9 +38,22 @@ public class ChunkEmbeddingService {
     private final EmbeddingProperties properties;
     private final Environment environment;
 
+    /**
+     * Payload describing a single rulebook chunk to embed.
+     *
+     * @param chunkId     identifier of the persisted chunk
+     * @param sectionPath hierarchical section heading path prepended as context when non-blank
+     * @param content     chunk text content
+     */
     public record ChunkEmbeddingInput(Long chunkId, String sectionPath, String content) {
     }
 
+    /**
+     * Creates a service without a Spring {@link Environment} for model-name inspection.
+     *
+     * @param embeddingModelProvider optional provider for the active {@link EmbeddingModel}
+     * @param properties             embedding configuration properties
+     */
     public ChunkEmbeddingService(
             ObjectProvider<EmbeddingModel> embeddingModelProvider,
             EmbeddingProperties properties
@@ -38,6 +61,14 @@ public class ChunkEmbeddingService {
         this(embeddingModelProvider, properties, null);
     }
 
+    /**
+     * Creates a service that resolves embedding model metadata from both the bean type and
+     * Spring {@link Environment} properties.
+     *
+     * @param embeddingModelProvider optional provider for the active {@link EmbeddingModel}
+     * @param properties             embedding configuration properties
+     * @param environment            Spring environment used to inspect provider model properties; may be {@code null}
+     */
     @Autowired
     public ChunkEmbeddingService(
             ObjectProvider<EmbeddingModel> embeddingModelProvider,
@@ -49,10 +80,21 @@ public class ChunkEmbeddingService {
         this.environment = environment;
     }
 
+    /**
+     * Checks whether an {@link EmbeddingModel} bean is currently available.
+     *
+     * @return {@code true} if an {@link EmbeddingModel} is configured, {@code false} otherwise
+     */
     public boolean isEnabled() {
         return embeddingModelProvider.getIfAvailable() != null;
     }
 
+    /**
+     * Returns a normalized {@code "<provider>:<model>"} identifier for the active
+     * {@link EmbeddingModel}, or {@code null} if embedding is disabled.
+     *
+     * @return active model identifier, or {@code null} when no {@link EmbeddingModel} is available
+     */
     public String activeModelId() {
         EmbeddingModel model = embeddingModelProvider.getIfAvailable();
         if (model == null) {
@@ -63,6 +105,15 @@ public class ChunkEmbeddingService {
         return provider + ":" + modelName;
     }
 
+    /**
+     * Generates a single embedding vector for the given search query.
+     *
+     * @param query user search query; must not be {@code null} or blank
+     * @return embedding vector whose length matches {@link EmbeddingProperties#getDimensions()}
+     * @throws IllegalArgumentException if {@code query} is {@code null} or blank
+     * @throws IllegalStateException    if no {@link EmbeddingModel} is available, batching config is invalid,
+     *                                  or the model returns an invalid response or unexpected dimensions
+     */
     public float[] embedQuery(String query) {
         if (query == null || query.isBlank()) {
             throw new IllegalArgumentException("query must not be blank");
@@ -72,6 +123,16 @@ public class ChunkEmbeddingService {
         return callInBatches(model, List.of(formatted)).get(0);
     }
 
+    /**
+     * Generates embedding vectors for an ordered list of rulebook chunks.
+     *
+     * @param inputs ordered chunk payloads to embed; may be {@code null} or empty
+     * @return embedding vectors aligned one-to-one with {@code inputs}, or an empty list if {@code inputs}
+     *         is {@code null} or empty
+     * @throws IllegalArgumentException if any element in {@code inputs} is {@code null}
+     * @throws IllegalStateException    if no {@link EmbeddingModel} is available, batching config is invalid,
+     *                                  or the model returns an invalid response or unexpected dimensions
+     */
     public List<float[]> embedChunks(List<ChunkEmbeddingInput> inputs) {
         if (inputs == null || inputs.isEmpty()) {
             return List.of();
@@ -98,6 +159,7 @@ public class ChunkEmbeddingService {
             throw new IllegalArgumentException("ChunkEmbeddingInput must not be null");
         }
         String content = input.content() == null ? "" : input.content();
+        // Prepend the hierarchical section path so retrieval embeddings capture heading context.
         String body;
         if (input.sectionPath() != null && !input.sectionPath().isBlank()) {
             body = "Section: " + input.sectionPath().strip() + "\n\n" + content;
@@ -135,6 +197,7 @@ public class ChunkEmbeddingService {
                 );
             }
 
+            // Reorder by explicit result indices when all providers emit them; otherwise preserve response order.
             boolean allIndexed = results.stream().allMatch(e -> e.getIndex() != null);
             float[][] ordered = new float[batch.size()][];
             if (allIndexed) {
@@ -164,6 +227,7 @@ public class ChunkEmbeddingService {
                     ordered[zeroBased] = validateVector(embedding.getOutput(), expectedDimensions);
                 }
             } else {
+                // Fall back to positional ordering when the EmbeddingModel omits per-item indices.
                 for (int i = 0; i < results.size(); i++) {
                     ordered[i] = validateVector(results.get(i).getOutput(), expectedDimensions);
                 }
@@ -210,6 +274,7 @@ public class ChunkEmbeddingService {
     }
 
     private String detectProvider(EmbeddingModel model) {
+        // Inspect the runtime class name first so auto-configured or proxied beans resolve deterministically.
         String className = model.getClass().getName().toLowerCase(Locale.ROOT);
         if (className.contains("transformers")) {
             return "transformers";
@@ -220,6 +285,7 @@ public class ChunkEmbeddingService {
         if (className.contains("openai")) {
             return "openai";
         }
+        // Fall back to Spring AI's configured embedding provider property when the bean class name is generic.
         String configuredProvider = firstNonBlank(
                 getEnvProperty("spring.ai.model.embedding"),
                 getEnvProperty("spring.ai.model.embedding.text")
@@ -266,10 +332,12 @@ public class ChunkEmbeddingService {
 
     private String normalizeModelName(String raw) {
         String trimmed = raw.strip();
+        // Drop URI query parameters (e.g., download or revision flags) before extracting the model name.
         int queryIdx = trimmed.indexOf('?');
         if (queryIdx >= 0) {
             trimmed = trimmed.substring(0, queryIdx);
         }
+        // Hugging Face URIs follow ".../huggingface.co/<org>/<repo>/..."; keep the <repo> segment.
         if (trimmed.contains("huggingface.co/")) {
             int hfIdx = trimmed.indexOf("huggingface.co/");
             String afterHf = trimmed.substring(hfIdx + "huggingface.co/".length());
@@ -278,6 +346,7 @@ public class ChunkEmbeddingService {
                 return parts[1];
             }
         }
+        // For local/classpath ONNX file paths (e.g., ".../multilingual-e5-small/model.onnx"), use the parent folder name.
         if (trimmed.endsWith(".onnx")) {
             int lastSlash = trimmed.lastIndexOf('/');
             if (lastSlash > 0) {

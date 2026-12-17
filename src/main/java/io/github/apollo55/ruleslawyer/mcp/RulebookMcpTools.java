@@ -13,15 +13,30 @@ import org.springframework.stereotype.Component;
 
 import java.util.List;
 
+/**
+ * Spring AI MCP tool definitions exposing tabletop RPG rulebook discovery, search,
+ * table-of-contents navigation, and chunk/section retrieval to AI clients.
+ */
 @Component
 public class RulebookMcpTools {
 
     private final RulebookService rulebookService;
 
+    /**
+     * Creates an MCP tool adapter backed by the given {@link RulebookService}.
+     *
+     * @param rulebookService service handling rulebook queries and retrieval
+     */
     public RulebookMcpTools(RulebookService rulebookService) {
         this.rulebookService = rulebookService;
     }
 
+    /**
+     * Lists available rulebooks, optionally filtered by game system.
+     *
+     * @param gameSystem optional game system name (case-insensitive); {@code null} or blank lists all rulebooks
+     * @return ordered list of matching rulebook summaries
+     */
     @Tool(
             name = "list_rulebooks",
             description = "List all available tabletop RPG rulebooks loaded in RulesLawyer, optionally filtered by game system."
@@ -33,6 +48,18 @@ public class RulebookMcpTools {
         return rulebookService.listRulebooks(gameSystem);
     }
 
+    /**
+     * Searches uploaded rulebooks for keywords, phrases, or natural-language rules questions.
+     *
+     * @param query      keyword, phrase, or question to search for; must not be blank
+     * @param rulebookId optional rulebook ID to restrict search scope, or {@code null} to search all rulebooks
+     * @param page       optional 0-based page index; defaults to {@code 0} when {@code null} or negative
+     * @param maxResults optional maximum number of hits per page (defaults to 10, clamped to 25)
+     * @param mode       optional search mode; defaults to {@link SearchMode#HYBRID} when omitted
+     * @return paginated search results containing matching chunks, locations, and scores
+     * @throws IllegalArgumentException if {@code query} is {@code null} or blank
+     * @throws IllegalStateException    if {@link SearchMode#SEMANTIC} is requested while embeddings are disabled
+     */
     @Tool(
             name = "search_rules",
             description = "Search uploaded rulebooks for rules, keywords, or mechanics. Supports HYBRID (default, keyword + semantic), KEYWORD (exact RPG terms, dice expressions, numbers), and SEMANTIC (natural language and cross-language) modes. Returns matching Markdown chunks with chunkId, sectionId, sectionPath, optional pageNumber, score, and a hasMore flag for pagination."
@@ -49,10 +76,19 @@ public class RulebookMcpTools {
             @ToolParam(description = "Optional search mode: HYBRID (default), KEYWORD, or SEMANTIC.", required = false)
             SearchMode mode
     ) {
+        // Default to HYBRID when MCP clients omit the optional mode parameter.
         SearchMode effectiveMode = mode != null ? mode : SearchMode.HYBRID;
         return rulebookService.searchRules(rulebookId, query, page, maxResults, effectiveMode);
     }
 
+    /**
+     * Retrieves the hierarchical table of contents for a rulebook.
+     *
+     * @param rulebookId identifier of the rulebook to inspect
+     * @return table of contents listing chapters and sections with IDs and optional page spans
+     * @throws IllegalArgumentException                                                      if {@code rulebookId} is {@code null}
+     * @throws io.github.apollo55.ruleslawyer.rulebook.service.RulebookNotFoundException     if no rulebook exists with {@code rulebookId}
+     */
     @Tool(
             name = "get_rulebook_toc",
             description = "Get the table of contents (chapters and sections with sectionId, heading level, sectionPath, and optional page numbers) of a rulebook to locate sections before reading them."
@@ -64,6 +100,17 @@ public class RulebookMcpTools {
         return rulebookService.getToc(rulebookId);
     }
 
+    /**
+     * Retrieves the Markdown content of a specific section, optionally including nested subsections.
+     *
+     * @param rulebookId         identifier of the rulebook
+     * @param sectionId          identifier of the target section within {@code rulebookId}
+     * @param includeSubsections whether to include nested child subsections; defaults to {@code true} when {@code null}
+     * @return assembled section Markdown content and page range metadata
+     * @throws IllegalArgumentException                                                          if {@code rulebookId} or {@code sectionId} is {@code null}
+     * @throws io.github.apollo55.ruleslawyer.rulebook.service.RulebookNotFoundException         if no rulebook exists with {@code rulebookId}
+     * @throws io.github.apollo55.ruleslawyer.rulebook.service.RulebookSectionNotFoundException  if {@code sectionId} does not belong to {@code rulebookId}
+     */
     @Tool(
             name = "get_rulebook_section",
             description = "Retrieve the full Markdown content of a chapter or section by sectionId (from get_rulebook_toc or search_rules), optionally including its subsections."
@@ -76,9 +123,21 @@ public class RulebookMcpTools {
             @ToolParam(description = "Whether to include nested subsections under this section (default true).", required = false)
             Boolean includeSubsections
     ) {
+        // Default to including subsections when the optional MCP flag is omitted.
         return rulebookService.getSection(rulebookId, sectionId, includeSubsections == null || includeSubsections);
     }
 
+    /**
+     * Retrieves a specific text chunk along with optional neighboring chunks for local context.
+     *
+     * @param rulebookId identifier of the rulebook
+     * @param chunkId    identifier of the target chunk
+     * @param context    optional number of neighboring chunks before and after (clamped to 0–3; defaults to 0)
+     * @return target chunk content, metadata, and surrounding context chunks
+     * @throws IllegalArgumentException                                                     if {@code rulebookId} or {@code chunkId} is {@code null}
+     * @throws io.github.apollo55.ruleslawyer.rulebook.service.RulebookNotFoundException    if no rulebook exists with {@code rulebookId}
+     * @throws io.github.apollo55.ruleslawyer.rulebook.service.RuleChunkNotFoundException   if {@code chunkId} does not belong to {@code rulebookId}
+     */
     @Tool(
             name = "get_rule_chunk",
             description = "Retrieve a specific paragraph/chunk by chunkId (from search_rules), optionally with neighboring chunks before and after for local context."

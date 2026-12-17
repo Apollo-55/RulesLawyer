@@ -9,6 +9,15 @@ import org.springframework.stereotype.Repository;
 import java.sql.Types;
 import java.util.List;
 
+/**
+ * JDBC repository for storing pgvector chunk embeddings and executing keyword, semantic, and
+ * hybrid searches against {@code rule_chunks}.
+ *
+ * <p>Keyword retrieval combines PostgreSQL {@code simple} and {@code english} full-text
+ * search with an {@code ILIKE} fallback when FTS matches nothing. Semantic retrieval ranks
+ * chunks by pgvector cosine distance ({@code <=>}), and {@link SearchMode#HYBRID} fuses both
+ * rankings using weighted Reciprocal Rank Fusion (RRF) plus small heading-match boosts.
+ */
 @Repository
 public class RuleChunkSearchRepository {
 
@@ -24,6 +33,12 @@ public class RuleChunkSearchRepository {
             WHERE rulebook_id = :rulebookId
             """;
 
+    // Search CTE pipeline:
+    // 1. fts_matches: scores chunks via 'simple' + 'english' websearch_to_tsquery and adds a heading boost.
+    // 2. ilike_matches: fallback triggered only when fts_matches is empty (e.g., symbols or exact substrings).
+    // 3. keyword_ranked / vector_ranked: independently rank each candidate set up to :candidateLimit.
+    // 4. combined: emits raw fts_score (KEYWORD), (1 - cosine_distance) (SEMANTIC), or weighted RRF
+    //    (weight / (rrfK + rank)) plus small section title (+0.005) / path (+0.0025) boosts (HYBRID).
     private static final String SEARCH_SQL = """
             WITH fts_matches AS (
                 SELECT
@@ -161,17 +176,42 @@ public class RuleChunkSearchRepository {
     private final JdbcClient jdbcClient;
     private final SearchProperties searchProperties;
 
+    /**
+     * Pair of a chunk primary key and its embedding vector for persistence.
+     *
+     * @param chunkId identifier of the {@code rule_chunks} row to update
+     * @param vector  non-empty embedding vector containing only finite values
+     */
     public record ChunkVector(Long chunkId, float[] vector) {
     }
 
+    /**
+     * Paginated search response containing the current slice of hits and whether further pages exist.
+     *
+     * @param hits    ordered search hits for the requested page
+     * @param hasMore {@code true} if at least one additional hit exists beyond this page
+     */
     public record SearchPage(List<RuleSearchHit> hits, boolean hasMore) {
     }
 
+    /**
+     * Creates a search repository backed by the given JDBC client and search tuning properties.
+     *
+     * @param jdbcClient       Spring JDBC client used for native SQL queries and updates
+     * @param searchProperties configuration properties supplying RRF weights, {@code rrfK}, and candidate limits
+     */
     public RuleChunkSearchRepository(JdbcClient jdbcClient, SearchProperties searchProperties) {
         this.jdbcClient = jdbcClient;
         this.searchProperties = searchProperties;
     }
 
+    /**
+     * Persists embedding vectors onto their corresponding {@code rule_chunks} rows.
+     *
+     * @param vectors chunk ID and vector pairs to write; no-op if {@code null} or empty
+     * @throws IllegalArgumentException if any entry or its {@code chunkId} is {@code null},
+     *                                  or if any vector is {@code null}, empty, or contains non-finite values
+     */
     public void updateEmbeddings(List<ChunkVector> vectors) {
         if (vectors == null || vectors.isEmpty()) {
             return;
@@ -188,6 +228,12 @@ public class RuleChunkSearchRepository {
         }
     }
 
+    /**
+     * Clears stored embedding vectors ({@code SET embedding = NULL}) for every chunk in a rulebook.
+     *
+     * @param rulebookId identifier of the rulebook whose chunk embeddings should be cleared
+     * @throws IllegalArgumentException if {@code rulebookId} is {@code null}
+     */
     public void clearEmbeddings(Long rulebookId) {
         if (rulebookId == null) {
             throw new IllegalArgumentException("rulebookId must not be null");
@@ -197,6 +243,24 @@ public class RuleChunkSearchRepository {
                 .update();
     }
 
+    /**
+     * Searches rulebook chunks using keyword, semantic, or hybrid scoring and returns one page of results.
+     *
+     * <p>When {@code mode} is {@code null}, {@link SearchMode#HYBRID} is used. If hybrid search is
+     * requested with a {@code null} {@code queryEmbedding} (for example when embeddings are disabled),
+     * the search degrades to {@link SearchMode#KEYWORD}.
+     *
+     * @param rulebookId     optional rulebook filter; {@code null} searches across all rulebooks
+     * @param query          user search query; must not be {@code null} or blank
+     * @param queryEmbedding embedded query vector; required when {@code mode} is {@link SearchMode#SEMANTIC}
+     * @param mode           search strategy to apply, or {@code null} to default to {@link SearchMode#HYBRID}
+     * @param page           0-based page index (clamped to {@code >= 0})
+     * @param size           maximum number of hits per page (clamped to {@code >= 1})
+     * @return a {@link SearchPage} with up to {@code size} ranked hits and a {@code hasMore} flag
+     * @throws IllegalArgumentException if {@code query} is {@code null} or blank, if {@code mode} is
+     *                                  {@link SearchMode#SEMANTIC} with a {@code null} {@code queryEmbedding},
+     *                                  or if {@code queryEmbedding} is empty or contains non-finite values
+     */
     public SearchPage search(
             Long rulebookId,
             String query,
@@ -213,18 +277,22 @@ public class RuleChunkSearchRepository {
         if (effectiveMode == SearchMode.SEMANTIC && queryEmbedding == null) {
             throw new IllegalArgumentException("queryEmbedding must not be null when mode is SEMANTIC");
         }
+        // Degrade HYBRID to KEYWORD when no query vector is available; SEMANTIC fails fast above.
         if (effectiveMode == SearchMode.HYBRID && queryEmbedding == null) {
             effectiveMode = SearchMode.KEYWORD;
         }
 
         int safePage = Math.max(0, page);
         int safeSize = Math.max(1, size);
+        // Fetch one extra row (size + 1) to detect whether a next page exists without a COUNT(*) query.
         int limit = safeSize + 1;
         int offset = safePage * safeSize;
+        // Expand candidateLimit when paging deep so the CTEs retain enough rows to reach offset + limit.
         int candidateLimit = Math.max(searchProperties.getCandidateLimit(), offset + limit);
 
         String trimmedQuery = query.strip();
         String ilikePattern = "%" + escapeLike(trimmedQuery) + "%";
+        // Skip vector serialization when running in KEYWORD mode so :queryVector remains NULL.
         String queryVectorLiteral = (effectiveMode == SearchMode.KEYWORD || queryEmbedding == null)
                 ? null
                 : toVectorLiteral(queryEmbedding);
@@ -269,6 +337,7 @@ public class RuleChunkSearchRepository {
         if (vector == null || vector.length == 0) {
             throw new IllegalArgumentException("Embedding vector must not be null or empty");
         }
+        // Format as pgvector's '[v0,v1,...]' literal and reject NaN/Infinity which PostgreSQL rejects.
         StringBuilder sb = new StringBuilder(vector.length * 8 + 2);
         sb.append('[');
         for (int i = 0; i < vector.length; i++) {
@@ -286,6 +355,7 @@ public class RuleChunkSearchRepository {
     }
 
     private String escapeLike(String value) {
+        // Escape backslash and LIKE wildcards to match the query's literal text under ESCAPE '\'.
         return value
                 .replace("\\", "\\\\")
                 .replace("%", "\\%")

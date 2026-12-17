@@ -23,6 +23,10 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.Collectors;
 
+/**
+ * Application service coordinating rulebook ingestion, Markdown storage, hierarchical section
+ * and chunk retrieval, hybrid/keyword/semantic search, embedding management, and deletion.
+ */
 @Service
 public class RulebookService {
 
@@ -39,6 +43,18 @@ public class RulebookService {
     private final MarkdownStorageService markdownStorageService;
     private final ChunkEmbeddingService chunkEmbeddingService;
 
+    /**
+     * Constructs a {@code RulebookService} with its required repositories and processing services.
+     *
+     * @param rulebookRepository        repository for rulebook aggregate persistence
+     * @param ruleChunkRepository       repository for chunk lookups and ordered fetches
+     * @param rulebookSectionRepository repository for section and table-of-contents queries
+     * @param ruleChunkSearchRepository native search and vector-update repository
+     * @param rulebookExtractor         extractor converting PDF payloads into Markdown
+     * @param markdownDocumentParser    parser splitting Markdown into sections and chunks
+     * @param markdownStorageService    filesystem storage service for raw Markdown snapshots
+     * @param chunkEmbeddingService     embedding generator for chunk indexing and query vectors
+     */
     public RulebookService(
             RulebookRepository rulebookRepository,
             RuleChunkRepository ruleChunkRepository,
@@ -59,6 +75,17 @@ public class RulebookService {
         this.chunkEmbeddingService = chunkEmbeddingService;
     }
 
+    /**
+     * Extracts Markdown from a PDF upload, parses sections and chunks, persists the rulebook,
+     * writes the Markdown file to disk, and generates chunk embeddings if an embedding model is active.
+     *
+     * @param title      display title of the rulebook; must not be blank
+     * @param gameSystem tabletop system name (e.g. {@code "D&D 5e"}); must not be blank
+     * @param pdfBytes   raw PDF document bytes; must not be {@code null} or empty
+     * @return summary of the newly ingested rulebook
+     * @throws IllegalArgumentException if any argument is blank or empty
+     * @throws InvalidPdfException      if PDF validation or Markdown extraction fails
+     */
     @Transactional
     public RulebookSummary importRulebook(String title, String gameSystem, byte[] pdfBytes) {
         String normalizedTitle = requireNonBlank(title, "title");
@@ -79,6 +106,16 @@ public class RulebookService {
         );
     }
 
+    /**
+     * Parses and imports pre-extracted Markdown text as a rulebook, deriving the page count from
+     * embedded page markers when present.
+     *
+     * @param title      display title of the rulebook; must not be blank
+     * @param gameSystem tabletop system name; must not be blank
+     * @param markdown   Markdown text to parse and store; must not be blank or contain NUL bytes
+     * @return summary of the newly ingested rulebook
+     * @throws IllegalArgumentException if any argument is blank or {@code markdown} contains binary NUL bytes
+     */
     @Transactional
     public RulebookSummary importMarkdownRulebook(String title, String gameSystem, String markdown) {
         String normalizedTitle = requireNonBlank(title, "title");
@@ -86,6 +123,7 @@ public class RulebookService {
         if (markdown == null || markdown.isBlank()) {
             throw new IllegalArgumentException("markdown must not be blank");
         }
+        // Reject raw binary payloads (e.g. a PDF mistakenly submitted to the Markdown endpoint).
         if (markdown.indexOf('\0') >= 0) {
             throw new IllegalArgumentException("markdown must not contain binary data");
         }
@@ -96,6 +134,10 @@ public class RulebookService {
         return persistMarkdownRulebook(normalizedTitle, normalizedSystem, pageCount, markdown, parsed);
     }
 
+    /**
+     * Persists the rulebook hierarchy, stores its Markdown snapshot on disk with compensating
+     * cleanup on failure, and populates chunk embeddings when enabled.
+     */
     private RulebookSummary persistMarkdownRulebook(
             String normalizedTitle,
             String normalizedSystem,
@@ -119,6 +161,7 @@ public class RulebookService {
             mappings.add(new SectionMapping(section, parsedSection));
         }
 
+        // Flush early to obtain generated Rulebook and RulebookSection IDs for the filename and chunk FKs.
         Rulebook saved = rulebookRepository.saveAndFlush(rulebook);
 
         String markdownFile = markdownStorageService.save(saved.getId(), saved.getTitle(), markdown);
@@ -140,12 +183,14 @@ public class RulebookService {
                 }
             }
 
+            // Flush chunks before embedding so each RuleChunk has its database ID for native vector updates.
             saved = rulebookRepository.saveAndFlush(saved);
             if (chunkEmbeddingService.isEnabled()) {
                 embedAndStoreChunks(saved, saved.getChunks());
             }
             return RulebookSummary.from(saved);
         } catch (RuntimeException e) {
+            // Compensate for the filesystem write since DB rollback will not remove the saved file.
             markdownStorageService.deleteIfExists(markdownFile);
             throw e;
         }
@@ -193,6 +238,12 @@ public class RulebookService {
         return maxPage;
     }
 
+    /**
+     * Lists all ingested rulebooks, optionally filtered case-insensitively by game system.
+     *
+     * @param gameSystem optional game system filter; returns all rulebooks when {@code null} or blank
+     * @return list of matching rulebook summaries
+     */
     @Transactional(readOnly = true)
     public List<RulebookSummary> listRulebooks(String gameSystem) {
         List<Rulebook> books = (gameSystem == null || gameSystem.isBlank())
@@ -203,11 +254,38 @@ public class RulebookService {
                 .toList();
     }
 
+    /**
+     * Searches rule chunks using {@link SearchMode#HYBRID} ranking.
+     *
+     * @param rulebookId optional rulebook ID filter; searches across all rulebooks when {@code null}
+     * @param query      search query text; must not be blank
+     * @param page       0-based page index; defaults to {@code 0} when {@code null} or negative
+     * @param maxResults maximum hits per page; defaults to {@code 10} and is capped at {@code 25}
+     * @return paginated search results
+     * @throws IllegalArgumentException if {@code query} is {@code null} or blank
+     * @see #searchRules(Long, String, Integer, Integer, SearchMode)
+     */
     @Transactional(readOnly = true)
     public RuleSearchResponse searchRules(Long rulebookId, String query, Integer page, Integer maxResults) {
         return searchRules(rulebookId, query, page, maxResults, SearchMode.HYBRID);
     }
 
+    /**
+     * Searches rule chunks using the requested {@link SearchMode} and pagination parameters.
+     *
+     * <p>In {@link SearchMode#HYBRID}, if the embedding model is disabled, query embedding is
+     * skipped and search falls back gracefully to keyword ranking. In {@link SearchMode#SEMANTIC},
+     * an active embedding model is required.
+     *
+     * @param rulebookId optional rulebook ID filter; searches across all rulebooks when {@code null}
+     * @param query      search query text; must not be blank
+     * @param page       0-based page index; clamped to {@code 0} when {@code null} or negative
+     * @param maxResults maximum hits per page; defaults to {@code 10} when non-positive and capped at {@code 25}
+     * @param mode       ranking strategy; defaults to {@link SearchMode#HYBRID} when {@code null}
+     * @return paginated search results with hit scores and {@code hasMore} indicator
+     * @throws IllegalArgumentException if {@code query} is {@code null} or blank
+     * @throws IllegalStateException    if {@code mode} is {@link SearchMode#SEMANTIC} while embeddings are disabled
+     */
     @Transactional(readOnly = true)
     public RuleSearchResponse searchRules(
             Long rulebookId,
@@ -232,6 +310,7 @@ public class RulebookService {
             }
             queryEmbedding = chunkEmbeddingService.embedQuery(normalizedQuery);
         } else if (effectiveMode == SearchMode.HYBRID && chunkEmbeddingService.isEnabled()) {
+            // HYBRID degrades to keyword-only search when embeddings are disabled.
             queryEmbedding = chunkEmbeddingService.embedQuery(normalizedQuery);
         }
 
@@ -247,6 +326,15 @@ public class RulebookService {
         return new RuleSearchResponse(normalizedQuery, safePage, safeSize, result.hasMore(), result.hits());
     }
 
+    /**
+     * Clears and regenerates all vector embeddings for a single rulebook using the active embedding model.
+     *
+     * @param rulebookId identifier of the rulebook to re-embed; must not be {@code null}
+     * @return summary of the re-embedding operation including active model ID and processed chunk count
+     * @throws IllegalArgumentException  if {@code rulebookId} is {@code null}
+     * @throws IllegalStateException     if the embedding model is disabled
+     * @throws RulebookNotFoundException if no rulebook exists for {@code rulebookId}
+     */
     @Transactional
     public ReembedResult reembedRulebook(Long rulebookId) {
         if (rulebookId == null) {
@@ -260,6 +348,12 @@ public class RulebookService {
         return reembedRulebookInternal(rulebook);
     }
 
+    /**
+     * Clears and regenerates vector embeddings across every ingested rulebook.
+     *
+     * @return per-rulebook re-embedding results in repository iteration order
+     * @throws IllegalStateException if the embedding model is disabled
+     */
     @Transactional
     public List<ReembedResult> reembedAllRulebooks() {
         if (!chunkEmbeddingService.isEnabled()) {
@@ -275,11 +369,20 @@ public class RulebookService {
 
     private ReembedResult reembedRulebookInternal(Rulebook rulebook) {
         List<RuleChunk> chunks = ruleChunkRepository.findByRulebookIdOrderByChunkIndexAsc(rulebook.getId());
+        // Clear old vectors first so partial/stale embeddings do not remain if chunking or model dimensions changed.
         ruleChunkSearchRepository.clearEmbeddings(rulebook.getId());
         String modelId = embedAndStoreChunks(rulebook, chunks);
         return new ReembedResult(rulebook.getId(), modelId, chunks.size());
     }
 
+    /**
+     * Reads and returns the stored full Markdown source of a rulebook.
+     *
+     * @param rulebookId identifier of the rulebook; must not be {@code null}
+     * @return response containing rulebook metadata, filename, and Markdown text
+     * @throws IllegalArgumentException  if {@code rulebookId} is {@code null}
+     * @throws RulebookNotFoundException if no rulebook exists for {@code rulebookId}
+     */
     @Transactional(readOnly = true)
     public RulebookMarkdownResponse getMarkdown(Long rulebookId) {
         if (rulebookId == null) {
@@ -298,6 +401,14 @@ public class RulebookService {
         );
     }
 
+    /**
+     * Retrieves the ordered table of contents for a rulebook.
+     *
+     * @param rulebookId identifier of the rulebook; must not be {@code null}
+     * @return table-of-contents response listing sections in document order
+     * @throws IllegalArgumentException  if {@code rulebookId} is {@code null}
+     * @throws RulebookNotFoundException if no rulebook exists for {@code rulebookId}
+     */
     @Transactional(readOnly = true)
     public RulebookTocResponse getToc(Long rulebookId) {
         if (rulebookId == null) {
@@ -316,6 +427,18 @@ public class RulebookService {
         return new RulebookTocResponse(rulebook.getId(), rulebook.getTitle(), entries);
     }
 
+    /**
+     * Retrieves a section's reconstructed content, optionally including all nested child subsections.
+     *
+     * @param rulebookId         identifier of the parent rulebook; must not be {@code null}
+     * @param sectionId          identifier of the target section; must not be {@code null}
+     * @param includeSubsections {@code true} to include following child sections until the next
+     *                           sibling or higher-level heading
+     * @return section metadata, spanned page range, and joined chunk content
+     * @throws IllegalArgumentException         if {@code rulebookId} or {@code sectionId} is {@code null}
+     * @throws RulebookNotFoundException        if no rulebook exists for {@code rulebookId}
+     * @throws RulebookSectionNotFoundException if {@code sectionId} does not belong to {@code rulebookId}
+     */
     @Transactional(readOnly = true)
     public RuleSectionResponse getSection(Long rulebookId, Long sectionId, boolean includeSubsections) {
         if (rulebookId == null) {
@@ -338,6 +461,7 @@ public class RulebookService {
         if (!includeSubsections) {
             includedSectionIds.add(target.getId());
         } else {
+            // Walk sections in document order from target until a sibling or higher-level heading ends the subtree.
             List<RulebookSection> allSections =
                     rulebookSectionRepository.findByRulebookIdOrderBySectionIndexAsc(rulebookId);
             boolean collecting = false;
@@ -388,6 +512,18 @@ public class RulebookService {
         );
     }
 
+    /**
+     * Retrieves a single rule chunk along with up to {@code context} neighboring chunks before and after it.
+     *
+     * @param rulebookId identifier of the parent rulebook; must not be {@code null}
+     * @param chunkId    identifier of the target chunk; must not be {@code null}
+     * @param context    number of adjacent chunks to include on each side; non-positive or {@code null}
+     *                   returns no neighbors, and values above {@code 3} are clamped to {@code 3}
+     * @return chunk details and ordered before/after context lists
+     * @throws IllegalArgumentException       if {@code rulebookId} or {@code chunkId} is {@code null}
+     * @throws RulebookNotFoundException      if no rulebook exists for {@code rulebookId}
+     * @throws RuleChunkNotFoundException     if {@code chunkId} does not belong to {@code rulebookId}
+     */
     @Transactional(readOnly = true)
     public RuleChunkResponse getChunk(Long rulebookId, Long chunkId, Integer context) {
         if (rulebookId == null) {
@@ -408,6 +544,7 @@ public class RulebookService {
         List<RuleChunkContextItem> after = new ArrayList<>();
 
         if (safeContext > 0) {
+            // Fetch surrounding window in a single range query and partition around the target chunk index.
             int startIndex = Math.max(0, target.getChunkIndex() - safeContext);
             int endIndex = target.getChunkIndex() + safeContext;
             List<RuleChunk> neighbors = ruleChunkRepository
@@ -436,6 +573,13 @@ public class RulebookService {
         );
     }
 
+    /**
+     * Deletes a rulebook, its cascading sections and chunks, and its stored Markdown file.
+     *
+     * @param rulebookId identifier of the rulebook to delete; must not be {@code null}
+     * @throws IllegalArgumentException  if {@code rulebookId} is {@code null}
+     * @throws RulebookNotFoundException if no rulebook exists for {@code rulebookId}
+     */
     @Transactional
     public void deleteRulebook(Long rulebookId) {
         if (rulebookId == null) {
@@ -445,6 +589,7 @@ public class RulebookService {
                 .orElseThrow(() -> new RulebookNotFoundException(rulebookId));
         String markdownFile = rulebook.getMarkdownFile();
         rulebookRepository.delete(rulebook);
+        // Flush DB deletion before removing the disk file so DB constraint failures do not leave a broken reference.
         rulebookRepository.flush();
         markdownStorageService.deleteIfExists(markdownFile);
     }
