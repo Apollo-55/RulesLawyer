@@ -6,7 +6,7 @@
 - [x] Add `pgvector` embeddings (`vector(384)` + HNSW index) on `rule_chunks` for semantic / natural-language queries (including cross-language queries).
 - [x] Implement Hybrid Search combining FTS and `pgvector` cosine similarity via Reciprocal Rank Fusion (RRF) plus `sectionTitle` / `sectionPath` boosting.
 - [x] Integrate Spring AI `EmbeddingModel` for batch embedding generation during rulebook import and re-embedding endpoints.
-- [ ] Add a simple swagger api ui.
+- [x] Add a simple swagger api ui.
 - [ ] Add GitHub Actions
 
 ## Next (Phase 3 — Security & Authentication)
