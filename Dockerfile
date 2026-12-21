@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1
 # Multi-stage build for RulesLawyer (glibc-based JRE for DJL / ONNX Runtime compatibility)
 FROM docker.io/library/eclipse-temurin:21-jdk-jammy AS builder
 
@@ -5,10 +6,16 @@ WORKDIR /build
 
 COPY .mvn/ .mvn/
 COPY mvnw pom.xml ./
-RUN chmod +x mvnw && ./mvnw dependency:go-offline -B
+RUN --mount=type=cache,target=/root/.m2 \
+    chmod +x mvnw && ./mvnw dependency:go-offline -B \
+    -Daether.transport.http.retryHandler.count=5 \
+    -Daether.transport.http.retryHandler.interval=2000
 
 COPY src/ src/
-RUN ./mvnw package -DskipTests -B && \
+RUN --mount=type=cache,target=/root/.m2 \
+    ./mvnw package -DskipTests -B \
+    -Daether.transport.http.retryHandler.count=5 \
+    -Daether.transport.http.retryHandler.interval=2000 && \
     cp target/RulesLawyer-*.jar /build/app.jar
 
 FROM docker.io/library/eclipse-temurin:21-jre-jammy
