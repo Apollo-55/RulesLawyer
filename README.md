@@ -1,5 +1,8 @@
 # RulesLawyer
 
+> [!NOTE]
+> The system is currently evaluated and tested for resource consumption and usability as part of ongoing development.
+
 **RulesLawyer** is a self-hosted rulebook library, search backend, and **Model Context Protocol (MCP)** server for tabletop roleplaying games (TTRPGs).
 
 Instead of relying on an AI assistant's fuzzy memory of game rules, RulesLawyer lets you upload your own PDF or Markdown rulebooks, preserves their chapter hierarchy, and makes every rule, spell, statblock, and table searchable via both a **REST API** and **MCP tools** for LLM assistants.
