@@ -1,6 +1,6 @@
 # RulesLawyer Backlog & Upgrade Roadmap
 
-## Completed (Phase 2 — PostgreSQL & Hybrid Search)
+## Current (Phase 2 — PostgreSQL & Hybrid Search)
 - [x] Switch persistence from H2 to PostgreSQL + `pgvector` (Docker Compose, Flyway migrations, Testcontainers for integration tests).
 - [x] Add PostgreSQL Full-Text Search (`tsvector` + GIN index) on `rule_chunks` for exact RPG terms, dice expressions, spell names, and numbers.
 - [x] Add `pgvector` embeddings (`vector(384)` + HNSW index) on `rule_chunks` for semantic / natural-language queries (including cross-language queries).
@@ -8,6 +8,10 @@
 - [x] Integrate Spring AI `EmbeddingModel` for batch embedding generation during rulebook import and re-embedding endpoints.
 - [x] Add a simple swagger api ui.
 - [ ] Add GitHub Actions
+
+## Problems (Phase 2.5)
+- [ ] In multi-column PDFs: left and right columns are nested within each other
+- [ ] Table of Contents sometimes includes full sections; this costs tokens.
 
 ## Next (Phase 3 — Security & Authentication)
 - [ ] Add authentication & authorization (Spring Security — e.g., API keys / Bearer tokens or OAuth2) across all REST (`/api/rulebooks/**`) and MCP endpoints.
