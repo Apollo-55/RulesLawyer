@@ -22,6 +22,10 @@ public class Rulebook {
     @Column(nullable = false)
     private String gameSystem;
 
+    /** PostgreSQL full-text search configuration name for this rulebook (e.g. {@code "english"}, {@code "german"}). */
+    @Column(nullable = false, length = 32)
+    private String language = "english";
+
     private int pageCount;
 
     /** Storage filename or key for the persisted Markdown document, or {@code null} until saved. */
@@ -49,15 +53,28 @@ public class Rulebook {
     }
 
     /**
-     * Creates a new rulebook with the given metadata and initializes {@code createdAt} to the current instant.
+     * Creates a new rulebook with the given metadata using {@code "english"} as the default FTS language.
      *
      * @param title      display title of the rulebook
      * @param gameSystem tabletop game system name
      * @param pageCount  total page count of the source document
      */
     public Rulebook(String title, String gameSystem, int pageCount) {
+        this(title, gameSystem, pageCount, "english");
+    }
+
+    /**
+     * Creates a new rulebook with the given metadata and FTS language, initializing {@code createdAt} to the current instant.
+     *
+     * @param title      display title of the rulebook
+     * @param gameSystem tabletop game system name
+     * @param pageCount  total page count of the source document
+     * @param language   PostgreSQL FTS configuration name (defaults to {@code "english"} when blank)
+     */
+    public Rulebook(String title, String gameSystem, int pageCount, String language) {
         this.title = title;
         this.gameSystem = gameSystem;
+        this.language = (language == null || language.isBlank()) ? "english" : language.strip();
         this.pageCount = pageCount;
         this.createdAt = Instant.now();
     }
@@ -85,6 +102,10 @@ public class Rulebook {
     public Long getId() { return id; }
     public String getTitle() { return title; }
     public String getGameSystem() { return gameSystem; }
+    public String getLanguage() { return language; }
+    public void setLanguage(String language) {
+        this.language = (language == null || language.isBlank()) ? "english" : language.strip();
+    }
     public int getPageCount() { return pageCount; }
     public String getMarkdownFile() { return markdownFile; }
     public void setMarkdownFile(String markdownFile) { this.markdownFile = markdownFile; }

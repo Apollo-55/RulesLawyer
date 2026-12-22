@@ -22,6 +22,9 @@ public class SearchProperties {
     /** Maximum number of candidate chunks retrieved per branch (keyword and vector) before fusion. */
     private int candidateLimit = 60;
 
+    /** Default PostgreSQL FTS language applied when importing a rulebook without an explicit language. */
+    private String defaultFtsLanguage = "english";
+
     public int getRrfK() {
         return rrfK;
     }
@@ -52,5 +55,23 @@ public class SearchProperties {
 
     public void setCandidateLimit(int candidateLimit) {
         this.candidateLimit = candidateLimit;
+    }
+
+    public String getDefaultFtsLanguage() {
+        return defaultFtsLanguage;
+    }
+
+    public void setDefaultFtsLanguage(String defaultFtsLanguage) {
+        this.defaultFtsLanguage = defaultFtsLanguage;
+    }
+
+    /**
+     * Resolves the configured {@link #defaultFtsLanguage} into an {@link FtsLanguage},
+     * defaulting to {@link FtsLanguage#ENGLISH} when blank.
+     *
+     * @return validated default {@link FtsLanguage}
+     */
+    public FtsLanguage resolveDefaultFtsLanguage() {
+        return FtsLanguage.resolveOrDefault(defaultFtsLanguage, FtsLanguage.ENGLISH);
     }
 }

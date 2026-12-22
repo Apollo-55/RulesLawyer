@@ -36,6 +36,10 @@ public class RuleChunk {
     @Column(nullable = false, columnDefinition = "TEXT")
     private String content;
 
+    /** PostgreSQL full-text search configuration name applied to this chunk by the DB trigger. */
+    @Column(name = "fts_language", nullable = false, length = 32)
+    private String ftsLanguage = "english";
+
     /** Owning rulebook that contains this chunk. */
     @ManyToOne(fetch = FetchType.LAZY, optional = false)
     @JoinColumn(name = "rulebook_id", nullable = false)
@@ -46,7 +50,7 @@ public class RuleChunk {
     }
 
     /**
-     * Creates a text chunk with its page reference, sequential position, section metadata, and text body.
+     * Creates a text chunk using {@code "english"} as the default FTS language.
      *
      * @param pageNumber   1-based starting page number, or {@code null} if unknown
      * @param chunkIndex   0-based document-wide index of this chunk
@@ -63,12 +67,36 @@ public class RuleChunk {
             String sectionPath,
             String content
     ) {
+        this(pageNumber, chunkIndex, section, sectionTitle, sectionPath, content, "english");
+    }
+
+    /**
+     * Creates a text chunk with its page reference, sequential position, section metadata, text body, and FTS language.
+     *
+     * @param pageNumber   1-based starting page number, or {@code null} if unknown
+     * @param chunkIndex   0-based document-wide index of this chunk
+     * @param section      enclosing {@link RulebookSection}, or {@code null}
+     * @param sectionTitle title of the enclosing section
+     * @param sectionPath  hierarchical {@code " > "}-joined path of the enclosing section
+     * @param content      chunk text content
+     * @param ftsLanguage  PostgreSQL FTS configuration name (defaults to {@code "english"} when blank)
+     */
+    public RuleChunk(
+            Integer pageNumber,
+            int chunkIndex,
+            RulebookSection section,
+            String sectionTitle,
+            String sectionPath,
+            String content,
+            String ftsLanguage
+    ) {
         this.pageNumber = pageNumber;
         this.chunkIndex = chunkIndex;
         this.section = section;
         this.sectionTitle = sectionTitle;
         this.sectionPath = sectionPath;
         this.content = content;
+        this.ftsLanguage = (ftsLanguage == null || ftsLanguage.isBlank()) ? "english" : ftsLanguage.strip();
     }
 
     /**
@@ -87,5 +115,9 @@ public class RuleChunk {
     public String getSectionTitle() { return sectionTitle; }
     public String getSectionPath() { return sectionPath; }
     public String getContent() { return content; }
+    public String getFtsLanguage() { return ftsLanguage; }
+    public void setFtsLanguage(String ftsLanguage) {
+        this.ftsLanguage = (ftsLanguage == null || ftsLanguage.isBlank()) ? "english" : ftsLanguage.strip();
+    }
     public Rulebook getRulebook() { return rulebook; }
 }

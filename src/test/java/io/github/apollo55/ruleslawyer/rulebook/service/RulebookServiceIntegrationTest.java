@@ -243,6 +243,119 @@ class RulebookServiceIntegrationTest extends AbstractPostgresIntegrationTest {
         rulebookService.deleteRulebook(second.id());
     }
 
+    @Test
+    void supportsPerRulebookFtsLanguagesCrossBookIsolationAndLanguageUpdate() {
+        RulebookSummary germanBook = rulebookService.importMarkdownRulebook(
+                "Wege der Alchimie",
+                "DSA 4.1",
+                """
+                        # Rezepte
+
+                        ## Heiltrank
+
+                        Ein Heiltrank regeneriert sofort Lebenspunkte und heilt eine Wunde.
+
+                        ## Zaubertrank
+
+                        Dieses Elixier stellt Astralpunkte wieder her.
+                        """,
+                "de"
+        );
+        assertThat(germanBook.language()).isEqualTo("german");
+
+        RuleSearchResponse dePlural = rulebookService.searchRules(germanBook.id(), "Heiltränke", 0, 5, SearchMode.KEYWORD);
+        assertThat(dePlural.hits()).hasSize(1);
+        assertThat(dePlural.hits().getFirst().sectionTitle()).isEqualTo("Heiltrank");
+
+        RuleSearchResponse deWunden = rulebookService.searchRules(germanBook.id(), "Wunden", 0, 5, SearchMode.KEYWORD);
+        assertThat(deWunden.hits()).hasSize(1);
+        assertThat(deWunden.hits().getFirst().sectionTitle()).isEqualTo("Heiltrank");
+
+        RuleSearchResponse deBoth = rulebookService.searchRules(germanBook.id(), "Heiltränke Wunden", 0, 5, SearchMode.KEYWORD);
+        assertThat(deBoth.hits()).hasSize(1);
+        assertThat(deBoth.hits().getFirst().sectionTitle()).isEqualTo("Heiltrank");
+
+        RuleSearchResponse deHybrid = rulebookService.searchRules(germanBook.id(), "Heiltränke", 0, 5, SearchMode.HYBRID);
+        assertThat(deHybrid.hits()).isNotEmpty();
+        assertThat(deHybrid.hits().getFirst().sectionTitle()).isEqualTo("Heiltrank");
+
+        RulebookSummary frenchBook = rulebookService.importMarkdownRulebook(
+                "Manuel des Joueurs",
+                "D&D 5e",
+                """
+                        # Objets Magiques
+
+                        ## Potion de soin
+
+                        Cette potion permet de soigner une blessure.
+                        """,
+                "fr"
+        );
+        assertThat(frenchBook.language()).isEqualTo("french");
+
+        RuleSearchResponse frSoigne = rulebookService.searchRules(frenchBook.id(), "soigne", 0, 5, SearchMode.KEYWORD);
+        assertThat(frSoigne.hits()).hasSize(1);
+        assertThat(frSoigne.hits().getFirst().sectionTitle()).isEqualTo("Potion de soin");
+
+        RuleSearchResponse frPotions = rulebookService.searchRules(frenchBook.id(), "potions", 0, 5, SearchMode.KEYWORD);
+        assertThat(frPotions.hits()).hasSize(1);
+        assertThat(frPotions.hits().getFirst().sectionTitle()).isEqualTo("Potion de soin");
+
+        RulebookSummary englishBook = rulebookService.importMarkdownRulebook(
+                "English Dice Rules",
+                "D&D 5e",
+                """
+                        # Dice
+
+                        ## Damage Die
+
+                        Roll a die to determine damage.
+
+                        ## Initiative
+
+                        Roll a d20 for initiative.
+                        """,
+                "en"
+        );
+        assertThat(englishBook.language()).isEqualTo("english");
+
+        // Cross-book search must isolate German stopword "die" from English chunks.
+        RuleSearchResponse crossBookDie = rulebookService.searchRules(null, "roll a die", 0, 5, SearchMode.KEYWORD);
+        assertThat(crossBookDie.hits())
+                .extracting(hit -> hit.sectionTitle())
+                .containsExactly("Damage Die");
+
+        RuleSearchResponse crossBookGerman = rulebookService.searchRules(null, "Heiltränke", 0, 5, SearchMode.KEYWORD);
+        assertThat(crossBookGerman.hits()).hasSize(1);
+        assertThat(crossBookGerman.hits().getFirst().rulebookId()).isEqualTo(germanBook.id());
+
+        // Changing a rulebook's FTS language re-indexes chunks immediately via trigger.
+        RulebookSummary simpleBook = rulebookService.importMarkdownRulebook(
+                "Alchimie Simple",
+                "DSA 4.1",
+                """
+                        ## Heiltrank
+
+                        Ein Heiltrank heilt sofort eine Wunde.
+                        """,
+                "simple"
+        );
+        assertThat(simpleBook.language()).isEqualTo("simple");
+        assertThat(rulebookService.searchRules(simpleBook.id(), "Heiltränke", 0, 5, SearchMode.KEYWORD).hits()).isEmpty();
+
+        RulebookSummary updated = rulebookService.updateRulebookLanguage(simpleBook.id(), "de");
+        assertThat(updated.language()).isEqualTo("german");
+
+        RuleSearchResponse afterUpdate = rulebookService.searchRules(simpleBook.id(), "Heiltränke", 0, 5, SearchMode.KEYWORD);
+        assertThat(afterUpdate.hits()).hasSize(1);
+        assertThat(afterUpdate.hits().getFirst().sectionTitle()).isEqualTo("Heiltrank");
+
+        rulebookService.deleteRulebook(germanBook.id());
+        rulebookService.deleteRulebook(frenchBook.id());
+        rulebookService.deleteRulebook(englishBook.id());
+        rulebookService.deleteRulebook(simpleBook.id());
+    }
+
     private byte[] createSamplePdf(List<String> pages) throws IOException {
         try (PDDocument doc = new PDDocument(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
             PDType1Font font = new PDType1Font(Standard14Fonts.FontName.HELVETICA);

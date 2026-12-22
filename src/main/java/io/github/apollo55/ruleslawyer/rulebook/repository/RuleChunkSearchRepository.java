@@ -1,22 +1,26 @@
 package io.github.apollo55.ruleslawyer.rulebook.repository;
 
 import io.github.apollo55.ruleslawyer.rulebook.dto.RuleSearchHit;
+import io.github.apollo55.ruleslawyer.rulebook.service.FtsLanguage;
 import io.github.apollo55.ruleslawyer.rulebook.service.SearchMode;
 import io.github.apollo55.ruleslawyer.rulebook.service.SearchProperties;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 
 import java.sql.Types;
+import java.util.Collection;
+import java.util.EnumSet;
 import java.util.List;
 
 /**
  * JDBC repository for storing pgvector chunk embeddings and executing keyword, semantic, and
  * hybrid searches against {@code rule_chunks}.
  *
- * <p>Keyword retrieval combines PostgreSQL {@code simple} and {@code english} full-text
- * search with an {@code ILIKE} fallback when FTS matches nothing. Semantic retrieval ranks
- * chunks by pgvector cosine distance ({@code <=>}), and {@link SearchMode#HYBRID} fuses both
- * rankings using weighted Reciprocal Rank Fusion (RRF) plus small heading-match boosts.
+ * <p>Keyword retrieval always queries PostgreSQL {@code simple} full-text search together with
+ * each rulebook's configured {@link FtsLanguage} dictionary (falling back to {@code ILIKE} when
+ * FTS matches nothing). Semantic retrieval ranks chunks by pgvector cosine distance ({@code <=>}),
+ * and {@link SearchMode#HYBRID} fuses both rankings using weighted Reciprocal Rank Fusion (RRF)
+ * plus small heading-match boosts.
  */
 @Repository
 public class RuleChunkSearchRepository {
@@ -33,21 +37,27 @@ public class RuleChunkSearchRepository {
             WHERE rulebook_id = :rulebookId
             """;
 
+    private static final String UPDATE_FTS_LANGUAGE_SQL = """
+            UPDATE rule_chunks
+            SET fts_language = :ftsLanguage
+            WHERE rulebook_id = :rulebookId
+            """;
+
     // Search CTE pipeline:
-    // 1. fts_matches: scores chunks via 'simple' + 'english' websearch_to_tsquery and adds a heading boost.
+    // 1. fts_matches: scores chunks via 'simple' + per-rulebook FtsLanguage websearch_to_tsquery
+    //    (interpolated strictly from the closed FtsLanguage enum) and adds a heading boost.
     // 2. ilike_matches: fallback triggered only when fts_matches is empty (e.g., symbols or exact substrings).
     // 3. keyword_ranked / vector_ranked: independently rank each candidate set up to :candidateLimit.
     // 4. combined: emits raw fts_score (KEYWORD), (1 - cosine_distance) (SEMANTIC), or weighted RRF
     //    (weight / (rrfK + rank)) plus small section title (+0.005) / path (+0.0025) boosts (HYBRID).
-    private static final String SEARCH_SQL = """
+    private static final String SEARCH_SQL_TEMPLATE = """
             WITH fts_matches AS (
                 SELECT
                     c.id AS chunk_id,
                     c.rulebook_id,
                     c.chunk_index,
                     (
-                        ts_rank_cd(c.search_vector, websearch_to_tsquery('simple', CAST(:query AS text)))
-                        + ts_rank_cd(c.search_vector, websearch_to_tsquery('english', CAST(:query AS text)))
+                        %s
                         + CASE
                             WHEN c.section_title IS NOT NULL
                                  AND c.section_title ILIKE CAST(:ilikePattern AS text) ESCAPE '\\' THEN 0.5
@@ -60,12 +70,14 @@ public class RuleChunkSearchRepository {
                 WHERE CAST(:mode AS text) IN ('HYBRID', 'KEYWORD')
                   AND (CAST(:rulebookId AS bigint) IS NULL OR c.rulebook_id = CAST(:rulebookId AS bigint))
                   AND (
-                      c.search_vector @@ websearch_to_tsquery('simple', CAST(:query AS text))
-                      OR c.search_vector @@ websearch_to_tsquery('english', CAST(:query AS text))
+                      %s
                   )
                 ORDER BY fts_score DESC, c.rulebook_id ASC, c.chunk_index ASC
                 LIMIT :candidateLimit
             ),
+            """;
+
+    private static final String SEARCH_SQL_SUFFIX = """
             ilike_matches AS (
                 SELECT
                     c.id AS chunk_id,
@@ -244,6 +256,43 @@ public class RuleChunkSearchRepository {
     }
 
     /**
+     * Updates {@code fts_language} on every chunk of a rulebook, triggering PostgreSQL to rebuild
+     * each chunk's {@code search_vector} and update the GIN index.
+     *
+     * @param rulebookId identifier of the rulebook whose chunks should be re-indexed
+     * @param language   target {@link FtsLanguage} configuration
+     * @throws IllegalArgumentException if {@code rulebookId} or {@code language} is {@code null}
+     */
+    public void updateFtsLanguage(Long rulebookId, FtsLanguage language) {
+        if (rulebookId == null) {
+            throw new IllegalArgumentException("rulebookId must not be null");
+        }
+        if (language == null) {
+            throw new IllegalArgumentException("language must not be null");
+        }
+        jdbcClient.sql(UPDATE_FTS_LANGUAGE_SQL)
+                .param("ftsLanguage", language.postgresConfig(), Types.VARCHAR)
+                .param("rulebookId", rulebookId, Types.BIGINT)
+                .update();
+    }
+
+    /**
+     * Searches rulebook chunks using {@link FtsLanguage#ENGLISH} together with {@code simple} for FTS ranking.
+     *
+     * @see #search(Long, String, float[], SearchMode, int, int, Collection)
+     */
+    public SearchPage search(
+            Long rulebookId,
+            String query,
+            float[] queryEmbedding,
+            SearchMode mode,
+            int page,
+            int size
+    ) {
+        return search(rulebookId, query, queryEmbedding, mode, page, size, List.of(FtsLanguage.ENGLISH));
+    }
+
+    /**
      * Searches rulebook chunks using keyword, semantic, or hybrid scoring and returns one page of results.
      *
      * <p>When {@code mode} is {@code null}, {@link SearchMode#HYBRID} is used. If hybrid search is
@@ -256,6 +305,7 @@ public class RuleChunkSearchRepository {
      * @param mode           search strategy to apply, or {@code null} to default to {@link SearchMode#HYBRID}
      * @param page           0-based page index (clamped to {@code >= 0})
      * @param size           maximum number of hits per page (clamped to {@code >= 1})
+     * @param ftsLanguages   active FTS dictionaries to match alongside {@code simple} (only matching each chunk's {@code fts_language})
      * @return a {@link SearchPage} with up to {@code size} ranked hits and a {@code hasMore} flag
      * @throws IllegalArgumentException if {@code query} is {@code null} or blank, if {@code mode} is
      *                                  {@link SearchMode#SEMANTIC} with a {@code null} {@code queryEmbedding},
@@ -267,7 +317,8 @@ public class RuleChunkSearchRepository {
             float[] queryEmbedding,
             SearchMode mode,
             int page,
-            int size
+            int size,
+            Collection<FtsLanguage> ftsLanguages
     ) {
         if (query == null || query.isBlank()) {
             throw new IllegalArgumentException("query must not be blank");
@@ -297,7 +348,8 @@ public class RuleChunkSearchRepository {
                 ? null
                 : toVectorLiteral(queryEmbedding);
 
-        List<RuleSearchHit> rows = jdbcClient.sql(SEARCH_SQL)
+        String searchSql = buildSearchSql(ftsLanguages);
+        List<RuleSearchHit> rows = jdbcClient.sql(searchSql)
                 .param("rulebookId", rulebookId, Types.BIGINT)
                 .param("query", trimmedQuery, Types.VARCHAR)
                 .param("ilikePattern", ilikePattern, Types.VARCHAR)
@@ -352,6 +404,40 @@ public class RuleChunkSearchRepository {
         }
         sb.append(']');
         return sb.toString();
+    }
+
+    private String buildSearchSql(Collection<FtsLanguage> ftsLanguages) {
+        EnumSet<FtsLanguage> activeLanguages = EnumSet.noneOf(FtsLanguage.class);
+        if (ftsLanguages != null) {
+            for (FtsLanguage language : ftsLanguages) {
+                if (language != null && language != FtsLanguage.SIMPLE) {
+                    activeLanguages.add(language);
+                }
+            }
+        }
+
+        StringBuilder scoreExpr = new StringBuilder(
+                "ts_rank_cd(c.search_vector, websearch_to_tsquery('simple', CAST(:query AS text)))"
+        );
+        StringBuilder whereExpr = new StringBuilder(
+                "c.search_vector @@ websearch_to_tsquery('simple', CAST(:query AS text))"
+        );
+
+        for (FtsLanguage language : activeLanguages) {
+            String cfg = language.postgresConfig();
+            scoreExpr.append("\n                        + CASE WHEN c.fts_language = '")
+                    .append(cfg)
+                    .append("' THEN ts_rank_cd(c.search_vector, websearch_to_tsquery('")
+                    .append(cfg)
+                    .append("', CAST(:query AS text))) ELSE 0.0 END");
+            whereExpr.append("\n                      OR (c.fts_language = '")
+                    .append(cfg)
+                    .append("' AND c.search_vector @@ websearch_to_tsquery('")
+                    .append(cfg)
+                    .append("', CAST(:query AS text)))");
+        }
+
+        return SEARCH_SQL_TEMPLATE.formatted(scoreExpr, whereExpr) + "\n" + SEARCH_SQL_SUFFIX;
     }
 
     private String escapeLike(String value) {

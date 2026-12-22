@@ -67,8 +67,9 @@ public class RulebookController {
      * @param file       uploaded rulebook file
      * @param title      human-readable title for the rulebook; must not be blank
      * @param gameSystem tabletop RPG system name (e.g. {@code "D&D 5e"}); must not be blank
+     * @param language   optional FTS language (e.g. {@code "german"}, {@code "de"}, {@code "english"}, {@code "simple"})
      * @return summary of the imported rulebook
-     * @throws IllegalArgumentException if the file format is unsupported or a Markdown upload is not valid UTF-8
+     * @throws IllegalArgumentException if the file format is unsupported, {@code language} is invalid, or a Markdown upload is not valid UTF-8
      * @throws UncheckedIOException     if reading bytes from {@code file} fails
      * @throws InvalidPdfException      if an uploaded PDF is malformed or has no pages
      */
@@ -77,7 +78,8 @@ public class RulebookController {
     public RulebookSummary uploadRulebook(
             @RequestParam("file") MultipartFile file,
             @RequestParam("title") @NotBlank String title,
-            @RequestParam("gameSystem") @NotBlank String gameSystem
+            @RequestParam("gameSystem") @NotBlank String gameSystem,
+            @RequestParam(value = "language", required = false) String language
     ) {
         try {
             byte[] bytes = file.getBytes();
@@ -90,10 +92,10 @@ public class RulebookController {
             // Check Markdown first so .md uploads with generic MIME types are decoded strictly as UTF-8.
             if (isMarkdownUpload(fileName, contentType)) {
                 String markdown = decodeUtf8Strict(bytes);
-                return rulebookService.importMarkdownRulebook(title, gameSystem, markdown);
+                return rulebookService.importMarkdownRulebook(title, gameSystem, markdown, language);
             }
             if (isPdfUpload(fileName, contentType, bytes)) {
-                return rulebookService.importRulebook(title, gameSystem, bytes);
+                return rulebookService.importRulebook(title, gameSystem, bytes, language);
             }
             throw new IllegalArgumentException("Unsupported file type: upload a PDF (.pdf) or Markdown (.md) file");
         } catch (IOException e) {
@@ -106,18 +108,20 @@ public class RulebookController {
      *
      * @param title      human-readable title for the rulebook; must not be blank
      * @param gameSystem tabletop RPG system name; must not be blank
+     * @param language   optional FTS language (e.g. {@code "german"}, {@code "de"}, {@code "english"}, {@code "simple"})
      * @param markdown   raw Markdown document content
      * @return summary of the imported rulebook
-     * @throws IllegalArgumentException if {@code title}, {@code gameSystem}, or {@code markdown} is invalid
+     * @throws IllegalArgumentException if {@code title}, {@code gameSystem}, {@code language}, or {@code markdown} is invalid
      */
     @PostMapping(consumes = {"text/markdown", "text/x-markdown"})
     @ResponseStatus(HttpStatus.CREATED)
     public RulebookSummary uploadMarkdownRulebook(
             @RequestParam("title") @NotBlank String title,
             @RequestParam("gameSystem") @NotBlank String gameSystem,
+            @RequestParam(value = "language", required = false) String language,
             @RequestBody String markdown
     ) {
-        return rulebookService.importMarkdownRulebook(title, gameSystem, markdown);
+        return rulebookService.importMarkdownRulebook(title, gameSystem, markdown, language);
     }
 
     private boolean isMarkdownUpload(String fileName, String contentType) {
@@ -226,6 +230,23 @@ public class RulebookController {
     @PostMapping("/re-embed")
     public List<ReembedResult> reembedAllRulebooks() {
         return rulebookService.reembedAllRulebooks();
+    }
+
+    /**
+     * Updates the PostgreSQL FTS language of an existing rulebook and re-indexes its chunks.
+     *
+     * @param rulebookId identifier of the rulebook to update
+     * @param language   PostgreSQL FTS language name, ISO 639-1 code, or BCP-47 tag
+     * @return updated summary of the rulebook
+     * @throws RulebookNotFoundException if no rulebook exists with {@code rulebookId}
+     * @throws IllegalArgumentException  if {@code language} is blank or unsupported
+     */
+    @PatchMapping("/{rulebookId}/language")
+    public RulebookSummary updateLanguage(
+            @PathVariable Long rulebookId,
+            @RequestParam("language") @NotBlank String language
+    ) {
+        return rulebookService.updateRulebookLanguage(rulebookId, language);
     }
 
     /**

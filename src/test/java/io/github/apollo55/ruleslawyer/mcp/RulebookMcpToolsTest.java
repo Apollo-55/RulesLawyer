@@ -39,7 +39,7 @@ class RulebookMcpToolsTest {
     @Test
     void listRulebooks_delegatesWithGameSystemFilter() {
         List<RulebookSummary> expected = List.of(
-                new RulebookSummary(1L, "Player's Handbook", "D&D 5e", 320, "test-model", Instant.parse("2026-01-01T00:00:00Z"))
+                new RulebookSummary(1L, "Player's Handbook", "D&D 5e", "english", 320, "test-model", Instant.parse("2026-01-01T00:00:00Z"))
         );
         when(rulebookService.listRulebooks("D&D 5e")).thenReturn(expected);
 
@@ -52,8 +52,8 @@ class RulebookMcpToolsTest {
     @Test
     void listRulebooks_passesNullWhenGameSystemOmitted() {
         List<RulebookSummary> expected = List.of(
-                new RulebookSummary(1L, "Player's Handbook", "D&D 5e", 320, "test-model", Instant.parse("2026-01-01T00:00:00Z")),
-                new RulebookSummary(2L, "Core Rulebook", "Pathfinder 2e", 640, "test-model", Instant.parse("2026-01-02T00:00:00Z"))
+                new RulebookSummary(1L, "Player's Handbook", "D&D 5e", "english", 320, "test-model", Instant.parse("2026-01-01T00:00:00Z")),
+                new RulebookSummary(2L, "Core Rulebook", "Pathfinder 2e", "english", 640, "test-model", Instant.parse("2026-01-02T00:00:00Z"))
         );
         when(rulebookService.listRulebooks(null)).thenReturn(expected);
 

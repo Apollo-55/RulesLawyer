@@ -719,6 +719,90 @@ class RulebookControllerE2eTest extends AbstractPostgresIntegrationTest {
                 .andExpect(jsonPath("$.content").value(containsString("1d6 Bludgeoning damage")));
     }
 
+    @Test
+    void supportsLanguageParameterOnUploadValidationAndPatchEndpoint() throws Exception {
+        String germanMarkdown = """
+                ## Heiltrank
+
+                Ein Heiltrank regeneriert Lebenspunkte und heilt eine Wunde.
+                """;
+
+        MvcResult uploadResult = mockMvc.perform(post("/api/rulebooks")
+                        .param("title", "Heilkunde")
+                        .param("gameSystem", "DSA 4.1")
+                        .param("language", "de")
+                        .contentType("text/markdown")
+                        .content(germanMarkdown))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.language").value("german"))
+                .andReturn();
+
+        long germanId = JsonPath.parse(uploadResult.getResponse().getContentAsString()).read("$.id", Long.class);
+
+        mockMvc.perform(get("/api/rulebooks/search")
+                        .param("rulebookId", String.valueOf(germanId))
+                        .param("query", "Heiltränke")
+                        .param("mode", "KEYWORD"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.hits", hasSize(1)))
+                .andExpect(jsonPath("$.hits[0].sectionTitle").value("Heiltrank"));
+
+        mockMvc.perform(post("/api/rulebooks")
+                        .param("title", "Invalid Lang")
+                        .param("gameSystem", "D&D 5e")
+                        .param("language", "klingon")
+                        .contentType("text/markdown")
+                        .content("# Intro\n\nSome text."))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value(400));
+
+        MvcResult simpleResult = mockMvc.perform(post("/api/rulebooks")
+                        .param("title", "Switchable Book")
+                        .param("gameSystem", "DSA 4.1")
+                        .param("language", "simple")
+                        .contentType("text/markdown")
+                        .content(germanMarkdown))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.language").value("simple"))
+                .andReturn();
+
+        long simpleId = JsonPath.parse(simpleResult.getResponse().getContentAsString()).read("$.id", Long.class);
+
+        mockMvc.perform(get("/api/rulebooks/search")
+                        .param("rulebookId", String.valueOf(simpleId))
+                        .param("query", "Heiltränke")
+                        .param("mode", "KEYWORD"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.hits", hasSize(0)));
+
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                        .patch("/api/rulebooks/{id}/language", simpleId)
+                        .param("language", "german"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.id").value(simpleId))
+                .andExpect(jsonPath("$.language").value("german"));
+
+        mockMvc.perform(get("/api/rulebooks/search")
+                        .param("rulebookId", String.valueOf(simpleId))
+                        .param("query", "Heiltränke")
+                        .param("mode", "KEYWORD"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.hits", hasSize(1)))
+                .andExpect(jsonPath("$.hits[0].sectionTitle").value("Heiltrank"));
+
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                        .patch("/api/rulebooks/{id}/language", 999_999L)
+                        .param("language", "de"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.status").value(404));
+
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                        .patch("/api/rulebooks/{id}/language", simpleId)
+                        .param("language", "klingon"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value(400));
+    }
+
     private long uploadPdf(String title, String gameSystem, List<String> pages) throws Exception {
         byte[] pdfBytes = createSamplePdf(pages);
         MockMultipartFile file = new MockMultipartFile(

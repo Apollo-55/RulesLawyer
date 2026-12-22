@@ -64,7 +64,7 @@ flowchart LR
     PARSE --> CHUNK["TextChunker (PagedChunk, max 900 chars)"]
     CHUNK --> DB1["PostgreSQL (save Rulebook + RulebookSection)"]
     DB1 --> DISK["MarkdownStorageService (write id-slug.md to disk)"]
-    DISK --> DB2["PostgreSQL (save RuleChunk + tsvector STORED)"]
+    DISK --> DB2["PostgreSQL (save RuleChunk + trigger-managed tsvector)"]
     DB2 --> EMBCHK{"ChunkEmbeddingService enabled?"}
 
     EMBCHK -- "Yes" --> EMB["ChunkEmbeddingService.embedChunks (batch size 64, 384 dims)"]
@@ -102,7 +102,7 @@ flowchart TD
     QEMB --> VECQ["Vector Branch (pgvector HNSW <=> cosine distance)"]
     QEMB -. "parallel in HYBRID" .-> KWQ
 
-    KWQ --> FTS{"fts_matches (tsvector simple + english)?"}
+    KWQ --> FTS{"fts_matches (tsvector simple + per-book language)?"}
     FTS -- "Matches found" --> KWRANK["keyword_ranked (ts_rank_cd + title/path boost, kw_rank)"]
     FTS -- "No matches" --> ILIKE["ilike_matches fallback (ILIKE on content, title, path)"]
     ILIKE --> KWRANK
@@ -133,8 +133,9 @@ Configured via [`SearchProperties`](../src/main/java/io/github/apollo55/ruleslaw
 | `ruleslawyer.search.fts-weight` | `1.0` | Weight applied to the full-text rank (`kw_rank`) in `HYBRID` mode |
 | `ruleslawyer.search.vector-weight` | `1.2` | Weight applied to the vector rank (`vec_rank`) in `HYBRID` mode |
 | `ruleslawyer.search.candidate-limit` | `60` | Maximum candidates per branch (`Math.max(candidateLimit, offset + size + 1)`) |
+| `ruleslawyer.search.default-fts-language` | `english` | Default PostgreSQL FTS language (`RULESLAWYER_FTS_DEFAULT_LANGUAGE`) when importing a rulebook without an explicit `language` |
 
-- **Dual FTS Dictionary (`simple` + `english`):** `search_vector` combines `simple` (exact RPG terms, dice expressions like `1d6`, spell names, numbers) and `english` (stemming) with weights `A` (`section_title`), `B` (`section_path`), and `C` (`content`).
+- **Per-Rulebook Multilingual FTS (`simple` + configured language):** Each rulebook stores its PostgreSQL FTS configuration in `rulebooks.language` (and copies it to `rule_chunks.fts_language`). A database trigger (`trg_rule_chunks_search_vector`) maintains `search_vector` using `simple` (exact RPG terms, dice expressions like `1d6`/`2W6+4`, spell names, numbers) plus the rulebook's validated [`FtsLanguage`](../src/main/java/io/github/apollo55/ruleslawyer/rulebook/service/FtsLanguage.java) dictionary (all 29 built-in PostgreSQL Snowball dictionaries, including `english`, `german`, `french`, `spanish`, etc.) with weights `A` (`section_title`), `B` (`section_path`), and `C` (`content`). Queries build GIN-index-friendly predicates scoped to each chunk's `fts_language`, preventing cross-language stopword collisions (e.g., German `"die"` never suppresses English `"roll a die"`).
 - **Title/Path Boost:** In `fts_matches`, matches with `section_title ILIKE` receive `+0.5` and `section_path ILIKE` receive `+0.25`. In `HYBRID` RRF scoring, an additional boost of `+0.005` (`section_title ILIKE`) or `+0.0025` (`section_path ILIKE`) is added.
 - **Slice Pagination without `COUNT(*)`:** Queries fetch `limit = safeSize + 1` rows (default `safeSize = 10`, clamped to `1..25`); if more than `safeSize` rows return, `hasMore = true` is set and results are trimmed to `safeSize`.
 
@@ -154,6 +155,7 @@ erDiagram
         bigint id PK
         varchar title
         varchar game_system
+        varchar language "FTS regconfig, default english"
         integer page_count
         varchar markdown_file
         varchar embedding_model
@@ -180,16 +182,17 @@ erDiagram
         varchar section_title
         varchar section_path
         text content
-        tsvector search_vector "GENERATED STORED, GIN index"
+        varchar fts_language "FTS regconfig, default english"
+        tsvector search_vector "Trigger-maintained, GIN index"
         vector embedding "vector(384), HNSW index"
     }
 ```
 
 ### Exact Column Types, Constraints & Indexes
 
-- **`rulebooks`:** `id` (`BIGINT IDENTITY PK`), `title` (`VARCHAR(255) NOT NULL`), `game_system` (`VARCHAR(255) NOT NULL`), `page_count` (`INTEGER NOT NULL`), `markdown_file` (`VARCHAR(500)`), `embedding_model` (`VARCHAR(200)`), `created_at` (`TIMESTAMPTZ NOT NULL`).
+- **`rulebooks`:** `id` (`BIGINT IDENTITY PK`), `title` (`VARCHAR(255) NOT NULL`), `game_system` (`VARCHAR(255) NOT NULL`), `language` (`VARCHAR(32) NOT NULL DEFAULT 'english'`), `page_count` (`INTEGER NOT NULL`), `markdown_file` (`VARCHAR(500)`), `embedding_model` (`VARCHAR(200)`), `created_at` (`TIMESTAMPTZ NOT NULL`).
 - **`rulebook_sections`:** `id` (`BIGINT IDENTITY PK`), `rulebook_id` (`BIGINT NOT NULL REFERENCES rulebooks(id) ON DELETE CASCADE`), `section_index` (`INTEGER NOT NULL`), `heading_level` (`INTEGER NOT NULL`), `title` (`VARCHAR(500) NOT NULL`), `section_path` (`VARCHAR(1000) NOT NULL`), `start_page` (`INTEGER`), `end_page` (`INTEGER`).
-- **`rule_chunks`:** `id` (`BIGINT IDENTITY PK`), `rulebook_id` (`BIGINT NOT NULL REFERENCES rulebooks(id) ON DELETE CASCADE`), `section_id` (`BIGINT REFERENCES rulebook_sections(id) ON DELETE SET NULL`), `page_number` (`INTEGER`), `chunk_index` (`INTEGER NOT NULL`), `section_title` (`VARCHAR(500)`), `section_path` (`VARCHAR(1000)`), `content` (`TEXT NOT NULL`), `search_vector` (`tsvector GENERATED ALWAYS AS (...) STORED`), `embedding` (`vector(384)`).
+- **`rule_chunks`:** `id` (`BIGINT IDENTITY PK`), `rulebook_id` (`BIGINT NOT NULL REFERENCES rulebooks(id) ON DELETE CASCADE`), `section_id` (`BIGINT REFERENCES rulebook_sections(id) ON DELETE SET NULL`), `page_number` (`INTEGER`), `chunk_index` (`INTEGER NOT NULL`), `section_title` (`VARCHAR(500)`), `section_path` (`VARCHAR(1000)`), `content` (`TEXT NOT NULL`), `fts_language` (`VARCHAR(32) NOT NULL DEFAULT 'english'`), `search_vector` (`tsvector NOT NULL`, maintained by trigger `trg_rule_chunks_search_vector`), `embedding` (`vector(384)`).
 - **Indexes:**
   - `idx_rulebook_sections_rulebook_id` (B-Tree on `rulebook_sections(rulebook_id)`)
   - `idx_rule_chunks_rulebook_id` (B-Tree on `rule_chunks(rulebook_id)`)
@@ -271,10 +274,11 @@ flowchart LR
 
 | Method & Path | Content-Type / Parameters | Response & Status | Description |
 |---|---|---|---|
-| `POST /api/rulebooks` | `multipart/form-data`: `file` (PDF or `.md`/`.markdown`), `title`, `gameSystem` | `201 Created` (`RulebookSummary`) | Imports a rulebook from a PDF (via OpenDataLoader) or Markdown file. |
-| `POST /api/rulebooks` | `text/markdown` or `text/x-markdown`: query `title`, `gameSystem`; body: Markdown text | `201 Created` (`RulebookSummary`) | Direct Markdown import without multipart wrapping. |
+| `POST /api/rulebooks` | `multipart/form-data`: `file` (PDF or `.md`/`.markdown`), `title`, `gameSystem`, `language` *(opt.)* | `201 Created` (`RulebookSummary`) | Imports a rulebook from a PDF (via OpenDataLoader) or Markdown file with optional FTS language (`de`, `german`, `en`, `fr`, `simple`, …). |
+| `POST /api/rulebooks` | `text/markdown` or `text/x-markdown`: query `title`, `gameSystem`, `language` *(opt.)*; body: Markdown text | `201 Created` (`RulebookSummary`) | Direct Markdown import without multipart wrapping. |
 | `GET /api/rulebooks` | Query `gameSystem` *(optional)* | `200 OK` (`List<RulebookSummary>`) | Lists all rulebooks or filters case-insensitively by `gameSystem`. |
 | `GET /api/rulebooks/search` | Query `query` *(required)*, `rulebookId` *(opt.)*, `page` *(opt., 0)*, `maxResults` *(opt., 10, max 25)*, `mode` *(opt., `HYBRID\|KEYWORD\|SEMANTIC`)* | `200 OK` (`RuleSearchResponse`) | Searches rulebooks using the selected search mode, returning `score` and `hasMore`. |
+| `PATCH /api/rulebooks/{rulebookId}/language` | Path `rulebookId`, query `language` *(required)* | `200 OK` (`RulebookSummary`) | Updates a rulebook's FTS language and re-indexes its chunks via the database trigger. |
 | `POST /api/rulebooks/{rulebookId}/re-embed` | Path `rulebookId` | `200 OK` (`ReembedResult`) | Re-computes embeddings for one rulebook using the active embedding provider. |
 | `POST /api/rulebooks/re-embed` | – | `200 OK` (`List<ReembedResult>`) | Re-computes embeddings for all stored rulebooks. |
 | `GET /api/rulebooks/{rulebookId}/markdown` | Path `rulebookId`, query `download` *(opt., default `false`)* | `200 OK` (`text/markdown;charset=UTF-8`) | Returns the stored Markdown file (or as an attachment when `download=true`). |

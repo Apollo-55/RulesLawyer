@@ -42,6 +42,7 @@ public class RulebookService {
     private final MarkdownDocumentParser markdownDocumentParser;
     private final MarkdownStorageService markdownStorageService;
     private final ChunkEmbeddingService chunkEmbeddingService;
+    private final SearchProperties searchProperties;
 
     /**
      * Constructs a {@code RulebookService} with its required repositories and processing services.
@@ -54,6 +55,7 @@ public class RulebookService {
      * @param markdownDocumentParser    parser splitting Markdown into sections and chunks
      * @param markdownStorageService    filesystem storage service for raw Markdown snapshots
      * @param chunkEmbeddingService     embedding generator for chunk indexing and query vectors
+     * @param searchProperties          search configuration including the default FTS language
      */
     public RulebookService(
             RulebookRepository rulebookRepository,
@@ -63,7 +65,8 @@ public class RulebookService {
             RulebookExtractor rulebookExtractor,
             MarkdownDocumentParser markdownDocumentParser,
             MarkdownStorageService markdownStorageService,
-            ChunkEmbeddingService chunkEmbeddingService
+            ChunkEmbeddingService chunkEmbeddingService,
+            SearchProperties searchProperties
     ) {
         this.rulebookRepository = rulebookRepository;
         this.ruleChunkRepository = ruleChunkRepository;
@@ -73,6 +76,17 @@ public class RulebookService {
         this.markdownDocumentParser = markdownDocumentParser;
         this.markdownStorageService = markdownStorageService;
         this.chunkEmbeddingService = chunkEmbeddingService;
+        this.searchProperties = searchProperties;
+    }
+
+    /**
+     * Extracts Markdown from a PDF upload using the configured default FTS language.
+     *
+     * @see #importRulebook(String, String, byte[], String)
+     */
+    @Transactional
+    public RulebookSummary importRulebook(String title, String gameSystem, byte[] pdfBytes) {
+        return importRulebook(title, gameSystem, pdfBytes, null);
     }
 
     /**
@@ -82,17 +96,21 @@ public class RulebookService {
      * @param title      display title of the rulebook; must not be blank
      * @param gameSystem tabletop system name (e.g. {@code "D&D 5e"}); must not be blank
      * @param pdfBytes   raw PDF document bytes; must not be {@code null} or empty
+     * @param language   optional PostgreSQL FTS language, ISO code, or BCP-47 tag (defaults to configured default)
      * @return summary of the newly ingested rulebook
-     * @throws IllegalArgumentException if any argument is blank or empty
+     * @throws IllegalArgumentException if any required argument is blank/empty or {@code language} is unsupported
      * @throws InvalidPdfException      if PDF validation or Markdown extraction fails
      */
     @Transactional
-    public RulebookSummary importRulebook(String title, String gameSystem, byte[] pdfBytes) {
+    public RulebookSummary importRulebook(String title, String gameSystem, byte[] pdfBytes, String language) {
         String normalizedTitle = requireNonBlank(title, "title");
         String normalizedSystem = requireNonBlank(gameSystem, "gameSystem");
         if (pdfBytes == null || pdfBytes.length == 0) {
             throw new IllegalArgumentException("pdfBytes must not be empty");
         }
+        FtsLanguage resolvedLanguage = FtsLanguage.resolveOrDefault(
+                language, searchProperties.resolveDefaultFtsLanguage()
+        );
 
         RulebookExtractor.ExtractedDocument extracted = rulebookExtractor.extract(pdfBytes);
         MarkdownDocumentParser.ParsedDocument parsed =
@@ -100,10 +118,21 @@ public class RulebookService {
         return persistMarkdownRulebook(
                 normalizedTitle,
                 normalizedSystem,
+                resolvedLanguage,
                 extracted.totalPages(),
                 extracted.markdown(),
                 parsed
         );
+    }
+
+    /**
+     * Parses and imports pre-extracted Markdown text using the configured default FTS language.
+     *
+     * @see #importMarkdownRulebook(String, String, String, String)
+     */
+    @Transactional
+    public RulebookSummary importMarkdownRulebook(String title, String gameSystem, String markdown) {
+        return importMarkdownRulebook(title, gameSystem, markdown, null);
     }
 
     /**
@@ -113,11 +142,13 @@ public class RulebookService {
      * @param title      display title of the rulebook; must not be blank
      * @param gameSystem tabletop system name; must not be blank
      * @param markdown   Markdown text to parse and store; must not be blank or contain NUL bytes
+     * @param language   optional PostgreSQL FTS language, ISO code, or BCP-47 tag (defaults to configured default)
      * @return summary of the newly ingested rulebook
-     * @throws IllegalArgumentException if any argument is blank or {@code markdown} contains binary NUL bytes
+     * @throws IllegalArgumentException if any required argument is blank, {@code markdown} contains binary NUL bytes,
+     *                                  or {@code language} is unsupported
      */
     @Transactional
-    public RulebookSummary importMarkdownRulebook(String title, String gameSystem, String markdown) {
+    public RulebookSummary importMarkdownRulebook(String title, String gameSystem, String markdown, String language) {
         String normalizedTitle = requireNonBlank(title, "title");
         String normalizedSystem = requireNonBlank(gameSystem, "gameSystem");
         if (markdown == null || markdown.isBlank()) {
@@ -127,11 +158,14 @@ public class RulebookService {
         if (markdown.indexOf('\0') >= 0) {
             throw new IllegalArgumentException("markdown must not contain binary data");
         }
+        FtsLanguage resolvedLanguage = FtsLanguage.resolveOrDefault(
+                language, searchProperties.resolveDefaultFtsLanguage()
+        );
 
         MarkdownDocumentParser.ParsedDocument parsed =
                 markdownDocumentParser.parse(markdown, normalizedTitle);
         int pageCount = resolveMaxPage(parsed);
-        return persistMarkdownRulebook(normalizedTitle, normalizedSystem, pageCount, markdown, parsed);
+        return persistMarkdownRulebook(normalizedTitle, normalizedSystem, resolvedLanguage, pageCount, markdown, parsed);
     }
 
     /**
@@ -141,11 +175,13 @@ public class RulebookService {
     private RulebookSummary persistMarkdownRulebook(
             String normalizedTitle,
             String normalizedSystem,
+            FtsLanguage resolvedLanguage,
             int pageCount,
             String markdown,
             MarkdownDocumentParser.ParsedDocument parsed
     ) {
-        Rulebook rulebook = new Rulebook(normalizedTitle, normalizedSystem, pageCount);
+        String ftsLanguageConfig = resolvedLanguage.postgresConfig();
+        Rulebook rulebook = new Rulebook(normalizedTitle, normalizedSystem, pageCount, ftsLanguageConfig);
 
         List<SectionMapping> mappings = new ArrayList<>(parsed.sections().size());
         for (MarkdownDocumentParser.ParsedSection parsedSection : parsed.sections()) {
@@ -178,7 +214,8 @@ public class RulebookService {
                             persistedSection,
                             persistedSection.getTitle(),
                             persistedSection.getSectionPath(),
-                            parsedChunk.content()
+                            parsedChunk.content(),
+                            ftsLanguageConfig
                     ));
                 }
             }
@@ -314,16 +351,49 @@ public class RulebookService {
             queryEmbedding = chunkEmbeddingService.embedQuery(normalizedQuery);
         }
 
+        List<FtsLanguage> activeFtsLanguages = (rulebookId != null)
+                ? rulebookRepository.findLanguageById(rulebookId)
+                        .map(lang -> List.of(FtsLanguage.resolveOrDefault(lang, FtsLanguage.ENGLISH)))
+                        .orElseGet(List::of)
+                : rulebookRepository.findDistinctLanguages().stream()
+                        .map(lang -> FtsLanguage.resolveOrDefault(lang, FtsLanguage.ENGLISH))
+                        .toList();
+
         RuleChunkSearchRepository.SearchPage result = ruleChunkSearchRepository.search(
                 rulebookId,
                 normalizedQuery,
                 queryEmbedding,
                 effectiveMode,
                 safePage,
-                safeSize
+                safeSize,
+                activeFtsLanguages
         );
 
         return new RuleSearchResponse(normalizedQuery, safePage, safeSize, result.hasMore(), result.hits());
+    }
+
+    /**
+     * Updates the FTS language of an existing rulebook and re-indexes all of its chunks via the
+     * database trigger without re-uploading the source document or re-embedding vectors.
+     *
+     * @param rulebookId identifier of the rulebook to update; must not be {@code null}
+     * @param language   PostgreSQL FTS language name, ISO 639-1 code, or BCP-47 tag
+     * @return updated summary of the rulebook
+     * @throws IllegalArgumentException  if {@code rulebookId} is {@code null} or {@code language} is blank/unsupported
+     * @throws RulebookNotFoundException if no rulebook exists for {@code rulebookId}
+     */
+    @Transactional
+    public RulebookSummary updateRulebookLanguage(Long rulebookId, String language) {
+        if (rulebookId == null) {
+            throw new IllegalArgumentException("rulebookId must not be null");
+        }
+        FtsLanguage resolvedLanguage = FtsLanguage.parse(language);
+        Rulebook rulebook = rulebookRepository.findById(rulebookId)
+                .orElseThrow(() -> new RulebookNotFoundException(rulebookId));
+        rulebook.setLanguage(resolvedLanguage.postgresConfig());
+        rulebookRepository.saveAndFlush(rulebook);
+        ruleChunkSearchRepository.updateFtsLanguage(rulebookId, resolvedLanguage);
+        return RulebookSummary.from(rulebook);
     }
 
     /**

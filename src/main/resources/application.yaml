@@ -81,3 +81,4 @@ ruleslawyer:
     fts-weight: 1.0
     vector-weight: 1.2
     candidate-limit: 60
+    default-fts-language: ${RULESLAWYER_FTS_DEFAULT_LANGUAGE:english}

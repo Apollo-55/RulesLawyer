@@ -24,7 +24,7 @@ Instead of relying on an AI assistant's fuzzy memory of game rules, RulesLawyer 
 ### Key Features
 
 - **PDF & Direct Markdown Support:** Converts multi-column RPG PDFs via OpenDataLoader PDF, or skips PDF extraction entirely when you upload `.md` files or raw Markdown.
-- **Cross-Language & Exact Search (`HYBRID`, `KEYWORD`, `SEMANTIC`):** Combines `simple` + `english` full-text search (`tsvector` + `ILIKE` fallback) with 384-dimensional vector embeddings using Reciprocal Rank Fusion (RRF).
+- **Cross-Language & Exact Search (`HYBRID`, `KEYWORD`, `SEMANTIC`):** Combines `simple` + per-rulebook PostgreSQL full-text search (configurable across all 29 built-in Snowball languages such as `english`, `german`, `french`, `spanish`, etc., via `RULESLAWYER_FTS_DEFAULT_LANGUAGE`, upload `language`, or `PATCH /api/rulebooks/{id}/language`) with 384-dimensional vector embeddings using Reciprocal Rank Fusion (RRF).
 - **Flexible Embedding Providers:** Run 100% locally on CPU via ONNX (`transformers`), offload embeddings to **Google Gemini** or **OpenAI** to save RAM, or disable vectors (`none`) for keyword-only search — and re-embed existing books anytime without re-uploading PDFs.
 - **MCP Server (`rules-lawyer`):** Exposes five ready-to-use tools (`list_rulebooks`, `search_rules`, `get_rulebook_toc`, `get_rulebook_section`, `get_rule_chunk`) over stateless HTTP/WebMVC for AI clients.
 
@@ -107,8 +107,10 @@ See [`deploy/quadlet/README.md`](deploy/quadlet/README.md) for the step-by-step 
 curl -X POST http://127.0.0.1:8080/api/rulebooks \
   -F "file=@src/test/resources/SRD_CC_v5.2.1.pdf" \
   -F "title=System Reference Document 5.2.1" \
-  -F "gameSystem=D&D 5e (2024)"
+  -F "gameSystem=D&D 5e (2024)" \
+  -F "language=en"
 ```
+*(The optional `language` parameter accepts PostgreSQL configuration names like `german`, ISO codes like `de`, BCP-47 tags like `de-DE`, or `simple`; omitting it uses `RULESLAWYER_FTS_DEFAULT_LANGUAGE`, defaulting to `english`. Existing books can be switched anytime via `PATCH /api/rulebooks/{rulebookId}/language?language=german`.)*
 
 **Directly from a Markdown file (multipart or raw `text/markdown`):**
 
