@@ -42,6 +42,8 @@ spring:
 
 ---
 ruleslawyer:
+  pdf:
+    extractor: opendataloader
   storage:
     markdown-dir: ${java.io.tmpdir}/ruleslawyer-test-markdown
   embedding:

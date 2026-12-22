@@ -71,6 +71,19 @@ management:
         include: health,info
 
 ruleslawyer:
+  import-jobs:
+    max-concurrency: ${RULESLAWYER_IMPORT_JOBS_MAX_CONCURRENCY:1}
+  pdf:
+    extractor: ${RULESLAWYER_PDF_EXTRACTOR:opendataloader}
+    use-struct-tree: ${RULESLAWYER_PDF_USE_STRUCT_TREE:true}
+    reading-order: ${RULESLAWYER_PDF_READING_ORDER:xycut}
+    include-header-footer: ${RULESLAWYER_PDF_INCLUDE_HEADER_FOOTER:false}
+    threads: ${RULESLAWYER_PDF_THREADS:1}
+    docling-url: ${RULESLAWYER_PDF_DOCLING_URL:http://localhost:5001}
+    docling-timeout-seconds: ${RULESLAWYER_PDF_DOCLING_TIMEOUT_SECONDS:1800}
+    docling-fallback-to-open-data-loader: ${RULESLAWYER_PDF_DOCLING_FALLBACK_TO_OPEN_DATA_LOADER:true}
+    docling-do-ocr: ${RULESLAWYER_PDF_DOCLING_DO_OCR:false}
+    docling-page-break-placeholder: ${RULESLAWYER_PDF_DOCLING_PAGE_BREAK_PLACEHOLDER:<!-- ruleslawyer-page-break -->}
   storage:
     markdown-dir: ${RULESLAWYER_MARKDOWN_DIR:./data/markdown}
   embedding:

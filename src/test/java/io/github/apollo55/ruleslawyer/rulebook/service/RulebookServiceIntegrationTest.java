@@ -356,6 +356,110 @@ class RulebookServiceIntegrationTest extends AbstractPostgresIntegrationTest {
         rulebookService.deleteRulebook(simpleBook.id());
     }
 
+    @Test
+    void filtersAndPaginatesTocLimitsSectionsAndIsolatesDoclingPreamble() {
+        String longPara1 = "Alpha rule sentence. ".repeat(40).strip();
+        String longPara2 = "Beta rule sentence. ".repeat(40).strip();
+        String longPara3 = "Gamma rule sentence. ".repeat(40).strip();
+        String markdown = """
+                <!-- page: 1 -->
+
+                Deckblatt und Vorwort vor der ersten Ueberschrift.
+
+                ## Alchimie
+
+                Einfuehrung in die Alchimie.
+
+                ## Heiltrank
+
+                %s
+
+                %s
+
+                %s
+
+                ## Zaubertrank
+
+                Stellt Astralpunkte wieder her.
+
+                ## Artefakte
+
+                ### Schutzamulett
+
+                Schuetzt den Traeger.
+                """.formatted(longPara1, longPara2, longPara3);
+
+        RulebookSummary imported = rulebookService.importMarkdownRulebook("WDA Test", "DSA 4.1", markdown, "de");
+
+        RulebookTocResponse fullToc = rulebookService.getToc(imported.id());
+        assertThat(fullToc.totalEntries()).isEqualTo(6);
+        assertThat(fullToc.truncated()).isFalse();
+        assertThat(fullToc.entries().get(0).title()).isEqualTo("Introduction");
+        assertThat(fullToc.entries().get(0).level()).isEqualTo(2);
+
+        RulebookTocResponse queryToc = rulebookService.getToc(imported.id(), "heiltrank", null, null, null);
+        assertThat(queryToc.totalEntries()).isEqualTo(1);
+        assertThat(queryToc.truncated()).isFalse();
+        assertThat(queryToc.entries().getFirst().title()).isEqualTo("Heiltrank");
+
+        RulebookTocResponse depthToc = rulebookService.getToc(imported.id(), null, 2, null, null);
+        assertThat(depthToc.totalEntries()).isEqualTo(5);
+        assertThat(depthToc.entries())
+                .extracting(entry -> entry.title())
+                .doesNotContain("Schutzamulett");
+
+        RulebookTocResponse page1Toc = rulebookService.getToc(imported.id(), null, null, 2, 0);
+        assertThat(page1Toc.totalEntries()).isEqualTo(6);
+        assertThat(page1Toc.truncated()).isTrue();
+        assertThat(page1Toc.entries()).hasSize(2);
+
+        RulebookTocResponse page2Toc = rulebookService.getToc(imported.id(), null, null, 2, 4);
+        assertThat(page2Toc.totalEntries()).isEqualTo(6);
+        assertThat(page2Toc.truncated()).isFalse();
+        assertThat(page2Toc.entries()).hasSize(2);
+
+        // Preamble level matches first ## heading, so includeSubsections=true stops before ## Alchimie.
+        Long introId = fullToc.entries().get(0).sectionId();
+        RuleSectionResponse intro = rulebookService.getSection(imported.id(), introId, true);
+        assertThat(intro.content()).contains("Deckblatt und Vorwort");
+        assertThat(intro.content()).doesNotContain("Alchimie").doesNotContain("Heiltrank");
+
+        // Paginate Heiltrank with a small maxChars limit and reconstruct the full content.
+        Long heiltrankId = queryToc.entries().getFirst().sectionId();
+        RuleSectionResponse completeHeiltrank = rulebookService.getSection(imported.id(), heiltrankId, false, 50_000, 0);
+        assertThat(completeHeiltrank.totalChunks()).isGreaterThan(1);
+        assertThat(completeHeiltrank.truncated()).isFalse();
+
+        StringBuilder reconstructed = new StringBuilder();
+        Integer nextOffset = 0;
+        int pages = 0;
+        while (nextOffset != null) {
+            RuleSectionResponse slice = rulebookService.getSection(imported.id(), heiltrankId, false, 1000, nextOffset);
+            if (!reconstructed.isEmpty()) {
+                reconstructed.append("\n\n");
+            }
+            reconstructed.append(slice.content());
+            pages++;
+            if (slice.truncated()) {
+                assertThat(slice.nextOffsetChunks()).isNotNull().isGreaterThan(nextOffset);
+                nextOffset = slice.nextOffsetChunks();
+            } else {
+                assertThat(slice.nextOffsetChunks()).isNull();
+                nextOffset = null;
+            }
+        }
+        assertThat(pages).isGreaterThan(1);
+        assertThat(reconstructed.toString()).isEqualTo(completeHeiltrank.content());
+
+        // Even when maxChars is smaller than a single chunk, at least one chunk is returned for forward progress.
+        RuleSectionResponse tinyLimit = rulebookService.getSection(imported.id(), heiltrankId, false, 10, 0);
+        assertThat(tinyLimit.returnedChunks()).isEqualTo(1);
+        assertThat(tinyLimit.truncated()).isTrue();
+        assertThat(tinyLimit.nextOffsetChunks()).isEqualTo(1);
+
+        rulebookService.deleteRulebook(imported.id());
+    }
+
     private byte[] createSamplePdf(List<String> pages) throws IOException {
         try (PDDocument doc = new PDDocument(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
             PDType1Font font = new PDType1Font(Standard14Fonts.FontName.HELVETICA);

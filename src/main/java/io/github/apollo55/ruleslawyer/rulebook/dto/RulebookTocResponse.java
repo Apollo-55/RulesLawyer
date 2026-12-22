@@ -7,10 +7,14 @@ import java.util.List;
  *
  * @param rulebookId    identifier of the rulebook
  * @param rulebookTitle display title of the rulebook
- * @param entries       ordered list of section entries in the table of contents
+ * @param totalEntries  total number of matching entries before offset/limit slicing
+ * @param truncated     {@code true} when additional matching entries remain beyond the returned slice
+ * @param entries       ordered list of section entries in this page of the table of contents
  */
 public record RulebookTocResponse(
         Long rulebookId,
         String rulebookTitle,
+        int totalEntries,
+        boolean truncated,
         List<TocEntryResponse> entries
 ) {}

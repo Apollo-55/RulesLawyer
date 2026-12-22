@@ -103,4 +103,97 @@ class MarkdownDocumentParserTest {
         assertThat(content).contains("| Level | Bonus |");
         assertThat(content).contains("| 5 | +3 |");
     }
+
+    @Test
+    void alignsPreambleLevelWithFirstExplicitHeading() {
+        String doclingStyle = """
+                <!-- page: 1 -->
+
+                Cover text before the first heading.
+
+                ## Chapter One
+
+                First chapter content.
+
+                ## Chapter Two
+
+                Second chapter content.
+                """;
+
+        MarkdownDocumentParser.ParsedDocument doc = parser.parse(doclingStyle, "WDA", 900);
+
+        assertThat(doc.sections()).hasSize(3);
+        assertThat(doc.sections().get(0).title()).isEqualTo("Introduction");
+        assertThat(doc.sections().get(0).level()).isEqualTo(2);
+        assertThat(doc.sections().get(1).title()).isEqualTo("Chapter One");
+        assertThat(doc.sections().get(1).level()).isEqualTo(2);
+        assertThat(doc.sections().get(2).title()).isEqualTo("Chapter Two");
+        assertThat(doc.sections().get(2).level()).isEqualTo(2);
+
+        String h1Style = """
+                Preamble text.
+
+                # Chapter One
+
+                Content.
+                """;
+
+        MarkdownDocumentParser.ParsedDocument h1Doc = parser.parse(h1Style, "Core", 900);
+        assertThat(h1Doc.sections().get(0).title()).isEqualTo("Introduction");
+        assertThat(h1Doc.sections().get(0).level()).isEqualTo(1);
+    }
+
+    @Test
+    void keepsColonLabelsAndKeyValueLinesInsideParentSectionWhilePreservingEditorialHeadings() {
+        String markdown = """
+                ## Heiltrank\\t
+
+                ## Beschaffung: 5 D / 14
+
+                Rezeptur text.
+
+                ## Wirkung:
+
+                Regeneriert Lebenspunkte.
+
+                ## Beispiele:
+
+                Ein Beispiel.
+
+                ## Experte: Affinität, Material und Größe
+
+                Passende Materialien helfen.
+
+                ## Optional: Regeln zur Beschaffung
+
+                Optionale Regeln.
+
+                ## Chapter 1: Combat
+
+                Initiative details.
+                """;
+
+        MarkdownDocumentParser.ParsedDocument doc = parser.parse(markdown, "WDA", 900);
+
+        assertThat(doc.sections())
+                .extracting(MarkdownDocumentParser.ParsedSection::title)
+                .containsExactly(
+                        "Heiltrank",
+                        "Experte: Affinität, Material und Größe",
+                        "Optional: Regeln zur Beschaffung",
+                        "Chapter 1: Combat"
+                );
+
+        String heiltrankContent = doc.sections().get(0).chunks().stream()
+                .map(MarkdownDocumentParser.ParsedChunk::content)
+                .reduce("", (a, b) -> a + "\n\n" + b);
+
+        assertThat(heiltrankContent)
+                .contains("## Heiltrank")
+                .contains("**Beschaffung: 5 D / 14**")
+                .contains("**Wirkung:**")
+                .contains("Regeneriert Lebenspunkte.")
+                .contains("**Beispiele:**")
+                .doesNotContain("\\t");
+    }
 }

@@ -105,22 +105,24 @@ class RulebookMcpToolsTest {
     }
 
     @Test
-    void getRulebookToc_delegatesRulebookId() {
+    void getRulebookToc_delegatesRulebookIdAndOptionalFilters() {
         RulebookTocResponse expected = new RulebookTocResponse(
                 7L,
                 "Player's Handbook",
+                1,
+                false,
                 List.of(new TocEntryResponse(10L, 1, "Combat", "Combat", 180, 195))
         );
-        when(rulebookService.getToc(7L)).thenReturn(expected);
+        when(rulebookService.getToc(7L, "Combat", 2, 50, 10)).thenReturn(expected);
 
-        RulebookTocResponse result = tools.getRulebookToc(7L);
+        RulebookTocResponse result = tools.getRulebookToc(7L, "Combat", 2, 50, 10);
 
         assertThat(result).isEqualTo(expected);
-        verify(rulebookService).getToc(7L);
+        verify(rulebookService).getToc(7L, "Combat", 2, 50, 10);
     }
 
     @Test
-    void getRulebookSection_delegatesWithDefaultIncludeSubsectionsTrue() {
+    void getRulebookSection_delegatesWithDefaultIncludeSubsectionsTrueAndPaginationParams() {
         RuleSectionResponse expected = new RuleSectionResponse(
                 7L,
                 "Player's Handbook",
@@ -130,14 +132,19 @@ class RulebookMcpToolsTest {
                 "Combat",
                 180,
                 195,
+                3,
+                1,
+                1,
+                true,
+                2,
                 "# Combat\n\nInitiative..."
         );
-        when(rulebookService.getSection(7L, 10L, true)).thenReturn(expected);
+        when(rulebookService.getSection(7L, 10L, true, 5000, 1)).thenReturn(expected);
 
-        RuleSectionResponse result = tools.getRulebookSection(7L, 10L, null);
+        RuleSectionResponse result = tools.getRulebookSection(7L, 10L, null, 5000, 1);
 
         assertThat(result).isEqualTo(expected);
-        verify(rulebookService).getSection(7L, 10L, true);
+        verify(rulebookService).getSection(7L, 10L, true, 5000, 1);
     }
 
     @Test
@@ -184,21 +191,31 @@ class RulebookMcpToolsTest {
         assertThat(searchParams[3].getAnnotation(ToolParam.class).required()).isFalse();
         assertThat(searchParams[4].getAnnotation(ToolParam.class).required()).isFalse();
 
-        Method getTocMethod = RulebookMcpTools.class.getMethod("getRulebookToc", Long.class);
+        Method getTocMethod = RulebookMcpTools.class.getMethod(
+                "getRulebookToc", Long.class, String.class, Integer.class, Integer.class, Integer.class);
         Tool getTocTool = getTocMethod.getAnnotation(Tool.class);
         assertThat(getTocTool).isNotNull();
         assertThat(getTocTool.name()).isEqualTo("get_rulebook_toc");
         assertThat(getTocTool.description()).isNotBlank();
-        assertThat(getTocMethod.getParameters()[0].getAnnotation(ToolParam.class).required()).isTrue();
+        Parameter[] tocParams = getTocMethod.getParameters();
+        assertThat(tocParams[0].getAnnotation(ToolParam.class).required()).isTrue();
+        assertThat(tocParams[1].getAnnotation(ToolParam.class).required()).isFalse();
+        assertThat(tocParams[2].getAnnotation(ToolParam.class).required()).isFalse();
+        assertThat(tocParams[3].getAnnotation(ToolParam.class).required()).isFalse();
+        assertThat(tocParams[4].getAnnotation(ToolParam.class).required()).isFalse();
 
-        Method getSectionMethod = RulebookMcpTools.class.getMethod("getRulebookSection", Long.class, Long.class, Boolean.class);
+        Method getSectionMethod = RulebookMcpTools.class.getMethod(
+                "getRulebookSection", Long.class, Long.class, Boolean.class, Integer.class, Integer.class);
         Tool getSectionTool = getSectionMethod.getAnnotation(Tool.class);
         assertThat(getSectionTool).isNotNull();
         assertThat(getSectionTool.name()).isEqualTo("get_rulebook_section");
         assertThat(getSectionTool.description()).isNotBlank();
-        assertThat(getSectionMethod.getParameters()[0].getAnnotation(ToolParam.class).required()).isTrue();
-        assertThat(getSectionMethod.getParameters()[1].getAnnotation(ToolParam.class).required()).isTrue();
-        assertThat(getSectionMethod.getParameters()[2].getAnnotation(ToolParam.class).required()).isFalse();
+        Parameter[] sectionParams = getSectionMethod.getParameters();
+        assertThat(sectionParams[0].getAnnotation(ToolParam.class).required()).isTrue();
+        assertThat(sectionParams[1].getAnnotation(ToolParam.class).required()).isTrue();
+        assertThat(sectionParams[2].getAnnotation(ToolParam.class).required()).isFalse();
+        assertThat(sectionParams[3].getAnnotation(ToolParam.class).required()).isFalse();
+        assertThat(sectionParams[4].getAnnotation(ToolParam.class).required()).isFalse();
 
         Method getChunkMethod = RulebookMcpTools.class.getMethod("getRuleChunk", Long.class, Long.class, Integer.class);
         Tool getChunkTool = getChunkMethod.getAnnotation(Tool.class);

@@ -32,6 +32,9 @@ public class MarkdownDocumentParser {
 
     private static final Pattern PAGE_MARKER = Pattern.compile("^\\s*<!--\\s*page:\\s*(\\d+)\\s*-->\\s*$");
     private static final Pattern ATX_HEADING = Pattern.compile("^(#{1,6})\\s+(.+?)\\s*#*\\s*$");
+    private static final Pattern KEY_VALUE_HEADING = Pattern.compile(
+            "^[\\p{L}][\\p{L}-]{1,24}:\\s+(?:[+-]?\\d|[^\\n]{0,40}\\d\\s*/\\s*\\d).*$"
+    );
     private static final String DEFAULT_PREAMBLE_TITLE = "Introduction";
     private static final String DEFAULT_FALLBACK_TITLE = "Document";
 
@@ -122,6 +125,11 @@ public class MarkdownDocumentParser {
         }
 
         boolean hasExplicitHeadings = drafts.stream().anyMatch(SectionDraft::explicitHeading);
+        int preambleLevel = drafts.stream()
+                .filter(SectionDraft::explicitHeading)
+                .mapToInt(SectionDraft::level)
+                .findFirst()
+                .orElse(1);
         String resolvedFallback = (fallbackTitle == null || fallbackTitle.isBlank())
                 ? DEFAULT_FALLBACK_TITLE
                 : fallbackTitle.strip();
@@ -137,6 +145,9 @@ public class MarkdownDocumentParser {
             String path = draft.explicitHeading()
                     ? draft.sectionPath()
                     : title;
+            int sectionLevel = (!draft.explicitHeading() && hasExplicitHeadings)
+                    ? preambleLevel
+                    : draft.level();
 
             String boundedTitle = truncate(title, MAX_TITLE_LENGTH);
             String boundedPath = truncate(path, MAX_SECTION_PATH_LENGTH);
@@ -163,7 +174,7 @@ public class MarkdownDocumentParser {
 
             sections.add(new ParsedSection(
                     i,
-                    draft.level(),
+                    sectionLevel,
                     boundedTitle,
                     boundedPath,
                     minPage,
@@ -241,8 +252,15 @@ public class MarkdownDocumentParser {
                 currentBlockPage = null;
 
                 int level = headingMatcher.group(1).length();
-                String title = headingMatcher.group(2).strip();
+                String title = sanitizeHeadingTitle(headingMatcher.group(2));
                 if (!title.isEmpty()) {
+                    if (!isLikelyHeading(title)) {
+                        if (currentSection == null) {
+                            currentSection = new SectionDraft(false, 1, null, null, null, currentPage);
+                        }
+                        currentSection.addBlock(new TextChunker.PagedBlock(currentPage, "**" + title + "**"));
+                        continue;
+                    }
                     while (!headingStack.isEmpty() && headingStack.peek().level() >= level) {
                         headingStack.pop();
                     }
@@ -316,6 +334,34 @@ public class MarkdownDocumentParser {
 
     private boolean isClosingFence(String trimmedLine, String marker) {
         return trimmedLine.startsWith(marker) && trimmedLine.substring(marker.length()).isBlank();
+    }
+
+    private String sanitizeHeadingTitle(String rawTitle) {
+        return rawTitle.replace("\\t", " ")
+                .replace('\t', ' ')
+                .replaceAll("\\s{2,}", " ")
+                .strip();
+    }
+
+    /**
+     * Heuristic filtering out inline labels and key-value metadata lines that PDF extractors
+     * mistakenly emit as ATX headings while preserving editorial headings containing a colon.
+     */
+    static boolean isLikelyHeading(String title) {
+        if (title == null || title.isBlank()) {
+            return false;
+        }
+        String trimmed = title.strip();
+        if (trimmed.endsWith(":")) {
+            return false;
+        }
+        if (KEY_VALUE_HEADING.matcher(trimmed).matches()) {
+            return false;
+        }
+        if (trimmed.length() > 140 && (trimmed.endsWith(".") || trimmed.endsWith("!") || trimmed.endsWith("?"))) {
+            return false;
+        }
+        return true;
     }
 
     private String truncate(String value, int maxLength) {

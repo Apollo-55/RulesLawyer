@@ -46,6 +46,63 @@ class OpenDataLoaderPdfExtractorTest {
                 .isInstanceOf(InvalidPdfException.class);
     }
 
+    @Test
+    void extractsTwoColumnPdfWithReadingOrderOff() throws IOException {
+        byte[] pdfBytes = createTwoColumnPdf();
+
+        RulebookExtractor.ExtractedDocument doc = extractor.extract(
+                pdfBytes, new RulebookExtractor.ExtractionOptions(null, "off", null));
+
+        assertThat(doc.totalPages()).isEqualTo(1);
+        assertThat(doc.markdown())
+                .contains("<!-- page: 1 -->")
+                .contains("Left Column Alpha")
+                .contains("Left Column Beta")
+                .contains("Right Column Gamma")
+                .contains("Right Column Delta");
+    }
+
+    @Test
+    void extractsUntaggedPdfWithUseStructTreeEnabled() throws IOException {
+        byte[] pdfBytes = createStyledPdf();
+
+        RulebookExtractor.ExtractedDocument doc = extractor.extract(
+                pdfBytes, new RulebookExtractor.ExtractionOptions(null, "xycut", true));
+
+        assertThat(doc.totalPages()).isEqualTo(2);
+        assertThat(doc.markdown())
+                .contains("<!-- page: 1 -->")
+                .contains("<!-- page: 2 -->")
+                .contains("Combat Rules")
+                .contains("Falling Hazard");
+    }
+
+    @Test
+    void throwsIllegalArgumentExceptionForInvalidReadingOrder() throws IOException {
+        byte[] pdfBytes = createStyledPdf();
+
+        assertThatThrownBy(() -> extractor.extract(
+                pdfBytes, new RulebookExtractor.ExtractionOptions(null, "bogus", null)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("bogus");
+    }
+
+    private byte[] createTwoColumnPdf() throws IOException {
+        try (PDDocument doc = new PDDocument(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            PDType1Font regular = new PDType1Font(Standard14Fonts.FontName.HELVETICA);
+            PDPage page = new PDPage();
+            doc.addPage(page);
+            try (PDPageContentStream stream = new PDPageContentStream(doc, page)) {
+                writeLine(stream, regular, 11f, 50f, 740f, "Left Column Alpha");
+                writeLine(stream, regular, 11f, 50f, 720f, "Left Column Beta");
+                writeLine(stream, regular, 11f, 320f, 740f, "Right Column Gamma");
+                writeLine(stream, regular, 11f, 320f, 720f, "Right Column Delta");
+            }
+            doc.save(out);
+            return out.toByteArray();
+        }
+    }
+
     private byte[] createStyledPdf() throws IOException {
         try (PDDocument doc = new PDDocument(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
             PDType1Font regular = new PDType1Font(Standard14Fonts.FontName.HELVETICA);

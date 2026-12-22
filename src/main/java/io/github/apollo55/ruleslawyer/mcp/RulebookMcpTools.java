@@ -82,38 +82,52 @@ public class RulebookMcpTools {
     }
 
     /**
-     * Retrieves the hierarchical table of contents for a rulebook.
+     * Retrieves a filtered and bounded slice of the hierarchical table of contents for a rulebook.
      *
      * @param rulebookId identifier of the rulebook to inspect
-     * @return table of contents listing chapters and sections with IDs and optional page spans
+     * @param query      optional case-insensitive substring filter on title or section path
+     * @param maxDepth   optional maximum heading depth (inclusive)
+     * @param limit      optional maximum number of entries to return (default 100, max 500)
+     * @param offset     optional 0-based start offset into the matching entries (default 0)
+     * @return table of contents listing match totals, truncation flag, and section entries
      * @throws IllegalArgumentException                                                      if {@code rulebookId} is {@code null}
      * @throws io.github.apollo55.ruleslawyer.rulebook.service.RulebookNotFoundException     if no rulebook exists with {@code rulebookId}
      */
     @Tool(
             name = "get_rulebook_toc",
-            description = "Get the table of contents (chapters and sections with sectionId, heading level, sectionPath, and optional page numbers) of a rulebook to locate sections before reading them."
+            description = "Get a filtered and bounded table of contents (chapters and sections with sectionId, heading level, sectionPath, and optional page numbers) of a rulebook to locate sections before reading them. Supports optional query (case-insensitive substring match on title/sectionPath), maxDepth, limit (default 100, max 500), and offset. Returns totalEntries and truncated so you can narrow with query or paginate with offset."
     )
     public RulebookTocResponse getRulebookToc(
             @ToolParam(description = "The rulebook ID from list_rulebooks.")
-            Long rulebookId
+            Long rulebookId,
+            @ToolParam(description = "Optional case-insensitive substring filter matched against section title and sectionPath.", required = false)
+            String query,
+            @ToolParam(description = "Optional maximum heading depth to include (e.g. 1 or 2).", required = false)
+            Integer maxDepth,
+            @ToolParam(description = "Optional maximum number of entries to return (default 100, max 500).", required = false)
+            Integer limit,
+            @ToolParam(description = "Optional zero-based offset into the matching entries (default 0).", required = false)
+            Integer offset
     ) {
-        return rulebookService.getToc(rulebookId);
+        return rulebookService.getToc(rulebookId, query, maxDepth, limit, offset);
     }
 
     /**
-     * Retrieves the Markdown content of a specific section, optionally including nested subsections.
+     * Retrieves a size-bounded page of a specific section's Markdown content, optionally including nested subsections.
      *
      * @param rulebookId         identifier of the rulebook
      * @param sectionId          identifier of the target section within {@code rulebookId}
      * @param includeSubsections whether to include nested child subsections; defaults to {@code true} when {@code null}
-     * @return assembled section Markdown content and page range metadata
+     * @param maxChars           optional soft character cap per response (default 12000, max 50000)
+     * @param offsetChunks       optional 0-based chunk offset for pagination (default 0)
+     * @return assembled section Markdown content, page range metadata, and pagination state
      * @throws IllegalArgumentException                                                          if {@code rulebookId} or {@code sectionId} is {@code null}
      * @throws io.github.apollo55.ruleslawyer.rulebook.service.RulebookNotFoundException         if no rulebook exists with {@code rulebookId}
      * @throws io.github.apollo55.ruleslawyer.rulebook.service.RulebookSectionNotFoundException  if {@code sectionId} does not belong to {@code rulebookId}
      */
     @Tool(
             name = "get_rulebook_section",
-            description = "Retrieve the full Markdown content of a chapter or section by sectionId (from get_rulebook_toc or search_rules), optionally including its subsections."
+            description = "Retrieve the Markdown content of a chapter or section by sectionId (from get_rulebook_toc or search_rules), optionally including its subsections. Responses are capped at chunk boundaries using maxChars (default 12000, max 50000) and support pagination via offsetChunks. If truncated is true, call again with offsetChunks set to nextOffsetChunks."
     )
     public RuleSectionResponse getRulebookSection(
             @ToolParam(description = "The rulebook ID from list_rulebooks or search_rules.")
@@ -121,10 +135,20 @@ public class RulebookMcpTools {
             @ToolParam(description = "The section ID from get_rulebook_toc or search_rules.")
             Long sectionId,
             @ToolParam(description = "Whether to include nested subsections under this section (default true).", required = false)
-            Boolean includeSubsections
+            Boolean includeSubsections,
+            @ToolParam(description = "Optional soft maximum character length per response (default 12000, max 50000).", required = false)
+            Integer maxChars,
+            @ToolParam(description = "Optional zero-based chunk offset for paginating large sections (default 0). Pass nextOffsetChunks when truncated is true.", required = false)
+            Integer offsetChunks
     ) {
         // Default to including subsections when the optional MCP flag is omitted.
-        return rulebookService.getSection(rulebookId, sectionId, includeSubsections == null || includeSubsections);
+        return rulebookService.getSection(
+                rulebookId,
+                sectionId,
+                includeSubsections == null || includeSubsections,
+                maxChars,
+                offsetChunks
+        );
     }
 
     /**

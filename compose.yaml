@@ -46,7 +46,32 @@ services:
       start_period: 60s
       retries: 5
 
+  docling-serve:
+    image: quay.io/docling-project/docling-serve-cpu:latest
+    container_name: ruleslawyer-docling
+    profiles: ["docling"]
+    restart: unless-stopped
+    mem_limit: 4096m
+    ports:
+      - "127.0.0.1:5001:5001"
+    environment:
+      DOCLING_SERVE_ENABLE_UI: "0"
+      DOCLING_SERVE_IDLE_UNLOAD_SECONDS: "300"
+      DOCLING_SERVE_OPTIONS_CACHE_SIZE: "1"
+      DOCLING_SERVE_ENG_LOC_NUM_WORKERS: "1"
+      UVICORN_WORKERS: "1"
+      HF_HOME: /cache/huggingface
+    volumes:
+      - ruleslawyer_docling_cache:/cache/huggingface
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:5001/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      start_period: 60s
+      retries: 5
+
 volumes:
   ruleslawyer_pgdata:
   ruleslawyer_markdown:
   ruleslawyer_model_cache:
+  ruleslawyer_docling_cache:

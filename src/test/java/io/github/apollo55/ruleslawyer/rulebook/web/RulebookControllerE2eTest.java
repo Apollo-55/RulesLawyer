@@ -30,7 +30,10 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
+import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.containsString;
@@ -572,7 +575,8 @@ class RulebookControllerE2eTest extends AbstractPostgresIntegrationTest {
         MvcResult uploadResult = mockMvc.perform(multipart("/api/rulebooks")
                         .file(file)
                         .param("title", "Structured Rules")
-                        .param("gameSystem", "D&D 5e"))
+                        .param("gameSystem", "D&D 5e")
+                        .param("async", "false"))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.pageCount").value(2))
                 .andReturn();
@@ -653,7 +657,8 @@ class RulebookControllerE2eTest extends AbstractPostgresIntegrationTest {
         MvcResult uploadResult = mockMvc.perform(multipart("/api/rulebooks")
                         .file(file)
                         .param("title", "System Reference Document 5.2.1")
-                        .param("gameSystem", "D&D 5e (2024)"))
+                        .param("gameSystem", "D&D 5e (2024)")
+                        .param("async", "false"))
                 .andExpect(status().isCreated())
                 .andReturn();
 
@@ -803,6 +808,309 @@ class RulebookControllerE2eTest extends AbstractPostgresIntegrationTest {
                 .andExpect(jsonPath("$.status").value(400));
     }
 
+    @Test
+    void supportsAsyncPdfAndMarkdownUploadsJobPollingListingNotFoundAndFailFastValidation() throws Exception {
+        // Invalid language fails fast with 400 even when async=true.
+        MockMultipartFile invalidLangPdf = new MockMultipartFile(
+                "file",
+                "bad-lang.pdf",
+                MediaType.APPLICATION_PDF_VALUE,
+                createSamplePdf(List.of("Some rules."))
+        );
+        mockMvc.perform(multipart("/api/rulebooks")
+                        .file(invalidLangPdf)
+                        .param("title", "Bad Lang PDF")
+                        .param("gameSystem", "D&D 5e")
+                        .param("language", "klingon")
+                        .param("async", "true"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value(400));
+
+        mockMvc.perform(post("/api/rulebooks")
+                        .param("title", "Bad Lang MD")
+                        .param("gameSystem", "D&D 5e")
+                        .param("language", "klingon")
+                        .param("async", "true")
+                        .contentType("text/markdown")
+                        .content("# Intro\n\nText."))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value(400));
+
+        // Unknown job UUID returns 404 ProblemDetail.
+        mockMvc.perform(get("/api/rulebooks/jobs/{jobId}", UUID.randomUUID()))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.status").value(404));
+
+        // PDF upload defaults to async (no async param) and returns 202 Accepted with Location header.
+        MockMultipartFile pdfFile = new MockMultipartFile(
+                "file",
+                "async-rules.pdf",
+                MediaType.APPLICATION_PDF_VALUE,
+                createSamplePdf(List.of("Grappling lets a creature restrain an opponent."))
+        );
+        MvcResult pdfSubmit = mockMvc.perform(multipart("/api/rulebooks")
+                        .file(pdfFile)
+                        .param("title", "Async PDF Book")
+                        .param("gameSystem", "BFRPG"))
+                .andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.jobId").isNotEmpty())
+                .andExpect(jsonPath("$.title").value("Async PDF Book"))
+                .andExpect(jsonPath("$.language").value("english"))
+                .andReturn();
+
+        String pdfJobId = JsonPath.parse(pdfSubmit.getResponse().getContentAsString()).read("$.jobId", String.class);
+        assertThat(pdfSubmit.getResponse().getHeader(HttpHeaders.LOCATION))
+                .isEqualTo("/api/rulebooks/jobs/" + pdfJobId);
+
+        String pdfFinalBody = awaitAsyncJobCompletion(pdfJobId);
+        assertThat(JsonPath.parse(pdfFinalBody).read("$.status", String.class)).isEqualTo("COMPLETED");
+        long pdfRulebookId = JsonPath.parse(pdfFinalBody).read("$.rulebookId", Long.class);
+        assertThat(JsonPath.parse(pdfFinalBody).read("$.rulebook.id", Long.class)).isEqualTo(pdfRulebookId);
+        assertThat(JsonPath.parse(pdfFinalBody).read("$.startedAt", String.class)).isNotBlank();
+        assertThat(JsonPath.parse(pdfFinalBody).read("$.completedAt", String.class)).isNotBlank();
+
+        mockMvc.perform(get("/api/rulebooks/search")
+                        .param("rulebookId", String.valueOf(pdfRulebookId))
+                        .param("query", "Grappling")
+                        .param("mode", "KEYWORD"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.hits", hasSize(1)));
+
+        // Async raw Markdown upload returns 202 Accepted with Location header and polls to COMPLETED.
+        String markdown = """
+                # Magic
+
+                ## Teleportation
+
+                Instantly move a willing creature to an unoccupied space.
+                """;
+        MvcResult mdSubmit = mockMvc.perform(post("/api/rulebooks")
+                        .param("title", "Async MD Book")
+                        .param("gameSystem", "D&D 5e")
+                        .param("async", "true")
+                        .contentType("text/markdown")
+                        .content(markdown))
+                .andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.jobId").isNotEmpty())
+                .andExpect(jsonPath("$.title").value("Async MD Book"))
+                .andReturn();
+
+        String mdJobId = JsonPath.parse(mdSubmit.getResponse().getContentAsString()).read("$.jobId", String.class);
+        assertThat(mdSubmit.getResponse().getHeader(HttpHeaders.LOCATION))
+                .isEqualTo("/api/rulebooks/jobs/" + mdJobId);
+
+        String mdFinalBody = awaitAsyncJobCompletion(mdJobId);
+        assertThat(JsonPath.parse(mdFinalBody).read("$.status", String.class)).isEqualTo("COMPLETED");
+        long mdRulebookId = JsonPath.parse(mdFinalBody).read("$.rulebookId", Long.class);
+
+        mockMvc.perform(get("/api/rulebooks/search")
+                        .param("rulebookId", String.valueOf(mdRulebookId))
+                        .param("query", "Teleportation")
+                        .param("mode", "KEYWORD"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.hits", hasSize(1)))
+                .andExpect(jsonPath("$.hits[0].sectionPath").value("Magic > Teleportation"));
+
+        // Listing jobs includes both submitted jobs.
+        MvcResult listResult = mockMvc.perform(get("/api/rulebooks/jobs"))
+                .andExpect(status().isOk())
+                .andReturn();
+        List<String> jobIds = JsonPath.parse(listResult.getResponse().getContentAsString())
+                .read("$[*].jobId");
+        assertThat(jobIds).contains(pdfJobId, mdJobId);
+    }
+
+    @Test
+    void supportsPdfExtractionOptionsAndRejectsInvalidOptionsInSyncAndAsyncModes() throws Exception {
+        MockMultipartFile pdfFile = new MockMultipartFile(
+                "file",
+                "options-rules.pdf",
+                MediaType.APPLICATION_PDF_VALUE,
+                createSamplePdf(List.of("Flanking grants advantage on melee attacks."))
+        );
+
+        // Explicit sync PDF upload with extraction options.
+        MvcResult syncResult = mockMvc.perform(multipart("/api/rulebooks")
+                        .file(pdfFile)
+                        .param("title", "Sync Options Book")
+                        .param("gameSystem", "D&D 5e")
+                        .param("async", "false")
+                        .param("extractor", "opendataloader")
+                        .param("readingOrder", "off")
+                        .param("useStructTree", "true"))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.title").value("Sync Options Book"))
+                .andReturn();
+
+        long syncId = JsonPath.parse(syncResult.getResponse().getContentAsString()).read("$.id", Long.class);
+        mockMvc.perform(get("/api/rulebooks/search")
+                        .param("rulebookId", String.valueOf(syncId))
+                        .param("query", "Flanking")
+                        .param("mode", "KEYWORD"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.hits", hasSize(1)));
+
+        // Async upload with explicit extraction options.
+        MvcResult asyncSubmit = mockMvc.perform(multipart("/api/rulebooks")
+                        .file(pdfFile)
+                        .param("title", "Async Options Book")
+                        .param("gameSystem", "D&D 5e")
+                        .param("async", "true")
+                        .param("extractor", "opendataloader")
+                        .param("readingOrder", "off")
+                        .param("useStructTree", "true"))
+                .andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.jobId").isNotEmpty())
+                .andReturn();
+
+        String asyncJobId = JsonPath.parse(asyncSubmit.getResponse().getContentAsString()).read("$.jobId", String.class);
+        String asyncFinalBody = awaitAsyncJobCompletion(asyncJobId);
+        assertThat(JsonPath.parse(asyncFinalBody).read("$.status", String.class)).isEqualTo("COMPLETED");
+        long asyncId = JsonPath.parse(asyncFinalBody).read("$.rulebookId", Long.class);
+
+        mockMvc.perform(get("/api/rulebooks/search")
+                        .param("rulebookId", String.valueOf(asyncId))
+                        .param("query", "Flanking")
+                        .param("mode", "KEYWORD"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.hits", hasSize(1)));
+
+        // Invalid extractor fails fast with 400 in both sync and async modes.
+        mockMvc.perform(multipart("/api/rulebooks")
+                        .file(pdfFile)
+                        .param("title", "Bad Extractor Sync")
+                        .param("gameSystem", "D&D 5e")
+                        .param("async", "false")
+                        .param("extractor", "tesseract"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value(400));
+
+        mockMvc.perform(multipart("/api/rulebooks")
+                        .file(pdfFile)
+                        .param("title", "Bad Extractor Async")
+                        .param("gameSystem", "D&D 5e")
+                        .param("async", "true")
+                        .param("extractor", "tesseract"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value(400));
+
+        // Invalid readingOrder fails fast with 400 in both sync and async modes.
+        mockMvc.perform(multipart("/api/rulebooks")
+                        .file(pdfFile)
+                        .param("title", "Bad Reading Order Sync")
+                        .param("gameSystem", "D&D 5e")
+                        .param("async", "false")
+                        .param("readingOrder", "zigzag"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value(400));
+
+        mockMvc.perform(multipart("/api/rulebooks")
+                        .file(pdfFile)
+                        .param("title", "Bad Reading Order Async")
+                        .param("gameSystem", "D&D 5e")
+                        .param("async", "true")
+                        .param("readingOrder", "zigzag"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value(400));
+    }
+
+    @Test
+    void supportsFilteredBoundedTocAndPaginatedSectionEndpoints() throws Exception {
+        String longPara1 = "First section detail sentence. ".repeat(35).strip();
+        String longPara2 = "Second section detail sentence. ".repeat(35).strip();
+        String markdown = """
+                ## Intro
+
+                Preamble text.
+
+                ## Heiltrank
+
+                %s
+
+                %s
+
+                ### Nebenwirkung
+
+                Keine.
+
+                ## Artefakte
+
+                Artefaktregeln.
+                """.formatted(longPara1, longPara2);
+
+        MvcResult uploadResult = mockMvc.perform(post("/api/rulebooks")
+                        .param("title", "Alchimie API Test")
+                        .param("gameSystem", "DSA 4.1")
+                        .param("language", "de")
+                        .contentType("text/markdown")
+                        .content(markdown))
+                .andExpect(status().isCreated())
+                .andReturn();
+
+        long rulebookId = JsonPath.parse(uploadResult.getResponse().getContentAsString()).read("$.id", Long.class);
+
+        MvcResult filteredToc = mockMvc.perform(get("/api/rulebooks/{id}/toc", rulebookId)
+                        .param("query", "heiltrank")
+                        .param("maxDepth", "2")
+                        .param("limit", "10")
+                        .param("offset", "0"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalEntries").value(1))
+                .andExpect(jsonPath("$.truncated").value(false))
+                .andExpect(jsonPath("$.entries", hasSize(1)))
+                .andExpect(jsonPath("$.entries[0].title").value("Heiltrank"))
+                .andReturn();
+
+        mockMvc.perform(get("/api/rulebooks/{id}/toc", rulebookId)
+                        .param("limit", "2")
+                        .param("offset", "0"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalEntries").value(4))
+                .andExpect(jsonPath("$.truncated").value(true))
+                .andExpect(jsonPath("$.entries", hasSize(2)));
+
+        long heiltrankId = JsonPath.parse(filteredToc.getResponse().getContentAsString())
+                .read("$.entries[0].sectionId", Long.class);
+
+        MvcResult firstPage = mockMvc.perform(get("/api/rulebooks/{id}/sections/{sectionId}", rulebookId, heiltrankId)
+                        .param("includeSubsections", "true")
+                        .param("maxChars", "950")
+                        .param("offsetChunks", "0"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.offsetChunks").value(0))
+                .andExpect(jsonPath("$.truncated").value(true))
+                .andExpect(jsonPath("$.nextOffsetChunks").isNumber())
+                .andReturn();
+
+        int nextOffset = JsonPath.parse(firstPage.getResponse().getContentAsString())
+                .read("$.nextOffsetChunks", Integer.class);
+
+        mockMvc.perform(get("/api/rulebooks/{id}/sections/{sectionId}", rulebookId, heiltrankId)
+                        .param("includeSubsections", "true")
+                        .param("maxChars", "12000")
+                        .param("offsetChunks", String.valueOf(nextOffset)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.offsetChunks").value(nextOffset))
+                .andExpect(jsonPath("$.truncated").value(false));
+    }
+
+    private String awaitAsyncJobCompletion(String jobId) throws Exception {
+        Instant deadline = Instant.now().plus(Duration.ofSeconds(10));
+        String lastBody = "";
+        while (Instant.now().isBefore(deadline)) {
+            MvcResult result = mockMvc.perform(get("/api/rulebooks/jobs/{jobId}", jobId))
+                    .andExpect(status().isOk())
+                    .andReturn();
+            lastBody = result.getResponse().getContentAsString();
+            String status = JsonPath.parse(lastBody).read("$.status", String.class);
+            if ("COMPLETED".equals(status) || "FAILED".equals(status)) {
+                return lastBody;
+            }
+            Thread.sleep(25);
+        }
+        throw new AssertionError("Timed out waiting for async import job " + jobId + ", last response: " + lastBody);
+    }
+
     private long uploadPdf(String title, String gameSystem, List<String> pages) throws Exception {
         byte[] pdfBytes = createSamplePdf(pages);
         MockMultipartFile file = new MockMultipartFile(
@@ -815,7 +1123,8 @@ class RulebookControllerE2eTest extends AbstractPostgresIntegrationTest {
         MvcResult uploadResult = mockMvc.perform(multipart("/api/rulebooks")
                         .file(file)
                         .param("title", title)
-                        .param("gameSystem", gameSystem))
+                        .param("gameSystem", gameSystem)
+                        .param("async", "false"))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.title").value(title))
                 .andExpect(jsonPath("$.pageCount").value(pages.size()))

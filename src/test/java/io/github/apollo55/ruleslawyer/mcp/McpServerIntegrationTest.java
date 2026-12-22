@@ -132,12 +132,17 @@ class McpServerIntegrationTest extends AbstractPostgresIntegrationTest {
         assertThat(crossBookSearch.hits().getFirst().rulebookId()).isEqualTo(pfBook.id());
         assertThat(crossBookSearch.hits().getFirst().pageNumber()).isEqualTo(1);
 
-        RulebookTocResponse toc = rulebookMcpTools.getRulebookToc(dndBook.id());
+        RulebookTocResponse toc = rulebookMcpTools.getRulebookToc(dndBook.id(), null, null, null, null);
         assertThat(toc.rulebookId()).isEqualTo(dndBook.id());
+        assertThat(toc.totalEntries()).isEqualTo(toc.entries().size());
+        assertThat(toc.truncated()).isFalse();
         assertThat(toc.entries()).isNotEmpty();
 
-        RuleSectionResponse section = rulebookMcpTools.getRulebookSection(dndBook.id(), hit.sectionId(), true);
+        RuleSectionResponse section = rulebookMcpTools.getRulebookSection(dndBook.id(), hit.sectionId(), true, null, null);
         assertThat(section.rulebookId()).isEqualTo(dndBook.id());
+        assertThat(section.totalChunks()).isPositive();
+        assertThat(section.returnedChunks()).isPositive();
+        assertThat(section.truncated()).isFalse();
         assertThat(section.content()).contains("1d6 bludgeoning damage");
 
         RuleChunkResponse chunk = rulebookMcpTools.getRuleChunk(dndBook.id(), hit.chunkId(), 1);

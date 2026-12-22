@@ -3,6 +3,7 @@ package io.github.apollo55.ruleslawyer.rulebook.service;
 import io.github.apollo55.ruleslawyer.rulebook.domain.RuleChunk;
 import io.github.apollo55.ruleslawyer.rulebook.domain.Rulebook;
 import io.github.apollo55.ruleslawyer.rulebook.domain.RulebookSection;
+import io.github.apollo55.ruleslawyer.rulebook.dto.ImportJobStatus;
 import io.github.apollo55.ruleslawyer.rulebook.dto.ReembedResult;
 import io.github.apollo55.ruleslawyer.rulebook.dto.RuleChunkContextItem;
 import io.github.apollo55.ruleslawyer.rulebook.dto.RuleChunkResponse;
@@ -21,6 +22,8 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 /**
@@ -33,6 +36,10 @@ public class RulebookService {
     private static final int DEFAULT_PAGE_SIZE = 10;
     private static final int MAX_PAGE_SIZE = 25;
     private static final int MAX_CHUNK_CONTEXT = 3;
+    private static final int DEFAULT_TOC_LIMIT = 100;
+    private static final int MAX_TOC_LIMIT = 500;
+    private static final int DEFAULT_SECTION_MAX_CHARS = 12_000;
+    private static final int MAX_SECTION_MAX_CHARS = 50_000;
 
     private final RulebookRepository rulebookRepository;
     private final RuleChunkRepository ruleChunkRepository;
@@ -86,7 +93,7 @@ public class RulebookService {
      */
     @Transactional
     public RulebookSummary importRulebook(String title, String gameSystem, byte[] pdfBytes) {
-        return importRulebook(title, gameSystem, pdfBytes, null);
+        return importRulebook(title, gameSystem, pdfBytes, null, null);
     }
 
     /**
@@ -103,6 +110,69 @@ public class RulebookService {
      */
     @Transactional
     public RulebookSummary importRulebook(String title, String gameSystem, byte[] pdfBytes, String language) {
+        return importRulebook(title, gameSystem, pdfBytes, language, null);
+    }
+
+    /**
+     * Extracts Markdown from a PDF upload, parses sections and chunks, persists the rulebook,
+     * writes the Markdown file to disk, and generates chunk embeddings if an embedding model is active,
+     * emitting lifecycle stage transitions to {@code progressCallback} when provided.
+     *
+     * @param title            display title of the rulebook; must not be blank
+     * @param gameSystem       tabletop system name (e.g. {@code "D&D 5e"}); must not be blank
+     * @param pdfBytes         raw PDF document bytes; must not be {@code null} or empty
+     * @param language         optional PostgreSQL FTS language, ISO code, or BCP-47 tag (defaults to configured default)
+     * @param progressCallback optional callback receiving stage updates ({@link ImportJobStatus#EXTRACTING},
+     *                         {@link ImportJobStatus#PARSING}, {@link ImportJobStatus#EMBEDDING})
+     * @return summary of the newly ingested rulebook
+     * @throws IllegalArgumentException if any required argument is blank/empty or {@code language} is unsupported
+     * @throws InvalidPdfException      if PDF validation or Markdown extraction fails
+     */
+    @Transactional
+    public RulebookSummary importRulebook(
+            String title,
+            String gameSystem,
+            byte[] pdfBytes,
+            String language,
+            Consumer<ImportJobStatus> progressCallback
+    ) {
+        return importRulebook(
+                title,
+                gameSystem,
+                pdfBytes,
+                language,
+                RulebookExtractor.ExtractionOptions.defaults(),
+                progressCallback
+        );
+    }
+
+    /**
+     * Extracts Markdown from a PDF upload using optional per-request extraction overrides,
+     * parses sections and chunks, persists the rulebook, writes the Markdown file to disk,
+     * and generates chunk embeddings if an embedding model is active, emitting lifecycle stage
+     * transitions to {@code progressCallback} when provided.
+     *
+     * @param title            display title of the rulebook; must not be blank
+     * @param gameSystem       tabletop system name (e.g. {@code "D&D 5e"}); must not be blank
+     * @param pdfBytes         raw PDF document bytes; must not be {@code null} or empty
+     * @param language         optional PostgreSQL FTS language, ISO code, or BCP-47 tag (defaults to configured default)
+     * @param options          optional per-request PDF extraction overrides; {@code null} uses configured defaults
+     * @param progressCallback optional callback receiving stage updates ({@link ImportJobStatus#EXTRACTING},
+     *                         {@link ImportJobStatus#PARSING}, {@link ImportJobStatus#EMBEDDING})
+     * @return summary of the newly ingested rulebook
+     * @throws IllegalArgumentException if any required argument is blank/empty, {@code language} is unsupported,
+     *                                  or any extraction option is invalid
+     * @throws InvalidPdfException      if PDF validation or Markdown extraction fails
+     */
+    @Transactional
+    public RulebookSummary importRulebook(
+            String title,
+            String gameSystem,
+            byte[] pdfBytes,
+            String language,
+            RulebookExtractor.ExtractionOptions options,
+            Consumer<ImportJobStatus> progressCallback
+    ) {
         String normalizedTitle = requireNonBlank(title, "title");
         String normalizedSystem = requireNonBlank(gameSystem, "gameSystem");
         if (pdfBytes == null || pdfBytes.length == 0) {
@@ -111,8 +181,12 @@ public class RulebookService {
         FtsLanguage resolvedLanguage = FtsLanguage.resolveOrDefault(
                 language, searchProperties.resolveDefaultFtsLanguage()
         );
+        RulebookExtractor.ExtractionOptions effectiveOptions =
+                options != null ? options : RulebookExtractor.ExtractionOptions.defaults();
 
-        RulebookExtractor.ExtractedDocument extracted = rulebookExtractor.extract(pdfBytes);
+        notifyProgress(progressCallback, ImportJobStatus.EXTRACTING);
+        RulebookExtractor.ExtractedDocument extracted = rulebookExtractor.extract(pdfBytes, effectiveOptions);
+        notifyProgress(progressCallback, ImportJobStatus.PARSING);
         MarkdownDocumentParser.ParsedDocument parsed =
                 markdownDocumentParser.parse(extracted.markdown(), normalizedTitle);
         return persistMarkdownRulebook(
@@ -121,7 +195,8 @@ public class RulebookService {
                 resolvedLanguage,
                 extracted.totalPages(),
                 extracted.markdown(),
-                parsed
+                parsed,
+                progressCallback
         );
     }
 
@@ -132,7 +207,7 @@ public class RulebookService {
      */
     @Transactional
     public RulebookSummary importMarkdownRulebook(String title, String gameSystem, String markdown) {
-        return importMarkdownRulebook(title, gameSystem, markdown, null);
+        return importMarkdownRulebook(title, gameSystem, markdown, null, null);
     }
 
     /**
@@ -149,6 +224,32 @@ public class RulebookService {
      */
     @Transactional
     public RulebookSummary importMarkdownRulebook(String title, String gameSystem, String markdown, String language) {
+        return importMarkdownRulebook(title, gameSystem, markdown, language, null);
+    }
+
+    /**
+     * Parses and imports pre-extracted Markdown text as a rulebook, deriving the page count from
+     * embedded page markers when present and emitting lifecycle stage transitions to
+     * {@code progressCallback} when provided.
+     *
+     * @param title            display title of the rulebook; must not be blank
+     * @param gameSystem       tabletop system name; must not be blank
+     * @param markdown         Markdown text to parse and store; must not be blank or contain NUL bytes
+     * @param language         optional PostgreSQL FTS language, ISO code, or BCP-47 tag (defaults to configured default)
+     * @param progressCallback optional callback receiving stage updates ({@link ImportJobStatus#PARSING},
+     *                         {@link ImportJobStatus#EMBEDDING})
+     * @return summary of the newly ingested rulebook
+     * @throws IllegalArgumentException if any required argument is blank, {@code markdown} contains binary NUL bytes,
+     *                                  or {@code language} is unsupported
+     */
+    @Transactional
+    public RulebookSummary importMarkdownRulebook(
+            String title,
+            String gameSystem,
+            String markdown,
+            String language,
+            Consumer<ImportJobStatus> progressCallback
+    ) {
         String normalizedTitle = requireNonBlank(title, "title");
         String normalizedSystem = requireNonBlank(gameSystem, "gameSystem");
         if (markdown == null || markdown.isBlank()) {
@@ -162,10 +263,19 @@ public class RulebookService {
                 language, searchProperties.resolveDefaultFtsLanguage()
         );
 
+        notifyProgress(progressCallback, ImportJobStatus.PARSING);
         MarkdownDocumentParser.ParsedDocument parsed =
                 markdownDocumentParser.parse(markdown, normalizedTitle);
         int pageCount = resolveMaxPage(parsed);
-        return persistMarkdownRulebook(normalizedTitle, normalizedSystem, resolvedLanguage, pageCount, markdown, parsed);
+        return persistMarkdownRulebook(
+                normalizedTitle,
+                normalizedSystem,
+                resolvedLanguage,
+                pageCount,
+                markdown,
+                parsed,
+                progressCallback
+        );
     }
 
     /**
@@ -178,7 +288,8 @@ public class RulebookService {
             FtsLanguage resolvedLanguage,
             int pageCount,
             String markdown,
-            MarkdownDocumentParser.ParsedDocument parsed
+            MarkdownDocumentParser.ParsedDocument parsed,
+            Consumer<ImportJobStatus> progressCallback
     ) {
         String ftsLanguageConfig = resolvedLanguage.postgresConfig();
         Rulebook rulebook = new Rulebook(normalizedTitle, normalizedSystem, pageCount, ftsLanguageConfig);
@@ -223,6 +334,7 @@ public class RulebookService {
             // Flush chunks before embedding so each RuleChunk has its database ID for native vector updates.
             saved = rulebookRepository.saveAndFlush(saved);
             if (chunkEmbeddingService.isEnabled()) {
+                notifyProgress(progressCallback, ImportJobStatus.EMBEDDING);
                 embedAndStoreChunks(saved, saved.getChunks());
             }
             return RulebookSummary.from(saved);
@@ -253,6 +365,12 @@ public class RulebookService {
         rulebook.setEmbeddingModel(activeModel);
         rulebookRepository.saveAndFlush(rulebook);
         return activeModel;
+    }
+
+    private void notifyProgress(Consumer<ImportJobStatus> progressCallback, ImportJobStatus status) {
+        if (progressCallback != null) {
+            progressCallback.accept(status);
+        }
     }
 
     private String requireNonBlank(String value, String fieldName) {
@@ -472,7 +590,7 @@ public class RulebookService {
     }
 
     /**
-     * Retrieves the ordered table of contents for a rulebook.
+     * Retrieves the ordered table of contents for a rulebook using the default entry limit.
      *
      * @param rulebookId identifier of the rulebook; must not be {@code null}
      * @return table-of-contents response listing sections in document order
@@ -481,6 +599,29 @@ public class RulebookService {
      */
     @Transactional(readOnly = true)
     public RulebookTocResponse getToc(Long rulebookId) {
+        return getToc(rulebookId, null, null, null, null);
+    }
+
+    /**
+     * Retrieves a filtered and bounded slice of a rulebook's ordered table of contents.
+     *
+     * @param rulebookId identifier of the rulebook; must not be {@code null}
+     * @param query      optional case-insensitive substring filter matched against {@code title} and {@code sectionPath}
+     * @param maxDepth   optional maximum heading depth (inclusive) when positive
+     * @param limit      optional maximum number of entries to return (defaults to 100, clamped to 500)
+     * @param offset     optional 0-based start offset into the filtered entries (defaults to 0)
+     * @return table-of-contents response containing match totals, truncation flag, and ordered entries
+     * @throws IllegalArgumentException  if {@code rulebookId} is {@code null}
+     * @throws RulebookNotFoundException if no rulebook exists for {@code rulebookId}
+     */
+    @Transactional(readOnly = true)
+    public RulebookTocResponse getToc(
+            Long rulebookId,
+            String query,
+            Integer maxDepth,
+            Integer limit,
+            Integer offset
+    ) {
         if (rulebookId == null) {
             throw new IllegalArgumentException("rulebookId must not be null");
         }
@@ -488,29 +629,86 @@ public class RulebookService {
         Rulebook rulebook = rulebookRepository.findById(rulebookId)
                 .orElseThrow(() -> new RulebookNotFoundException(rulebookId));
 
-        List<TocEntryResponse> entries = rulebookSectionRepository
+        String needle = (query == null || query.isBlank())
+                ? null
+                : query.strip().toLowerCase(Locale.ROOT);
+        int effectiveMaxDepth = (maxDepth == null || maxDepth <= 0) ? Integer.MAX_VALUE : maxDepth;
+        int safeOffset = (offset == null || offset < 0) ? 0 : offset;
+        int safeLimit = (limit == null || limit <= 0) ? DEFAULT_TOC_LIMIT : Math.min(limit, MAX_TOC_LIMIT);
+
+        List<RulebookSection> filtered = rulebookSectionRepository
                 .findByRulebookIdOrderBySectionIndexAsc(rulebookId)
                 .stream()
-                .map(TocEntryResponse::from)
+                .filter(section -> section.getLevel() <= effectiveMaxDepth)
+                .filter(section -> needle == null || matchesTocQuery(section, needle))
                 .toList();
 
-        return new RulebookTocResponse(rulebook.getId(), rulebook.getTitle(), entries);
+        int totalEntries = filtered.size();
+        List<TocEntryResponse> entries;
+        if (safeOffset >= totalEntries) {
+            entries = List.of();
+        } else {
+            int endExclusive = Math.min(safeOffset + safeLimit, totalEntries);
+            entries = filtered.subList(safeOffset, endExclusive).stream()
+                    .map(TocEntryResponse::from)
+                    .toList();
+        }
+        boolean truncated = safeOffset + entries.size() < totalEntries;
+
+        return new RulebookTocResponse(rulebook.getId(), rulebook.getTitle(), totalEntries, truncated, entries);
+    }
+
+    private boolean matchesTocQuery(RulebookSection section, String lowerNeedle) {
+        String title = section.getTitle() != null ? section.getTitle().toLowerCase(Locale.ROOT) : "";
+        String path = section.getSectionPath() != null ? section.getSectionPath().toLowerCase(Locale.ROOT) : "";
+        return title.contains(lowerNeedle) || path.contains(lowerNeedle);
     }
 
     /**
-     * Retrieves a section's reconstructed content, optionally including all nested child subsections.
+     * Retrieves a section's reconstructed content using the default character limit, optionally
+     * including all nested child subsections.
      *
      * @param rulebookId         identifier of the parent rulebook; must not be {@code null}
      * @param sectionId          identifier of the target section; must not be {@code null}
      * @param includeSubsections {@code true} to include following child sections until the next
      *                           sibling or higher-level heading
-     * @return section metadata, spanned page range, and joined chunk content
+     * @return section metadata, spanned page range, pagination state, and joined chunk content
      * @throws IllegalArgumentException         if {@code rulebookId} or {@code sectionId} is {@code null}
      * @throws RulebookNotFoundException        if no rulebook exists for {@code rulebookId}
      * @throws RulebookSectionNotFoundException if {@code sectionId} does not belong to {@code rulebookId}
      */
     @Transactional(readOnly = true)
     public RuleSectionResponse getSection(Long rulebookId, Long sectionId, boolean includeSubsections) {
+        return getSection(rulebookId, sectionId, includeSubsections, null, null);
+    }
+
+    /**
+     * Retrieves a bounded page of a section's reconstructed content, optionally including all
+     * nested child subsections.
+     *
+     * <p>Splits strictly at chunk boundaries. When {@code offsetChunks} is within range, at least
+     * one chunk is always returned so callers make forward progress even if a single chunk exceeds
+     * {@code maxChars}.
+     *
+     * @param rulebookId         identifier of the parent rulebook; must not be {@code null}
+     * @param sectionId          identifier of the target section; must not be {@code null}
+     * @param includeSubsections {@code true} to include following child sections until the next
+     *                           sibling or higher-level heading
+     * @param maxChars           optional soft character cap per response (defaults to 12000, clamped to 50000)
+     * @param offsetChunks       optional 0-based chunk offset into the section's chunks (defaults to 0)
+     * @return section metadata, spanned page range, pagination state, and joined chunk content
+     * @throws IllegalArgumentException         if {@code rulebookId} or {@code sectionId} is {@code null}
+     * @throws RulebookNotFoundException        if no rulebook exists for {@code rulebookId}
+     * @throws RulebookSectionNotFoundException if {@code sectionId} does not belong to {@code rulebookId}
+     */
+    @Transactional(readOnly = true)
+    public RuleSectionResponse getSection(
+            Long rulebookId,
+            Long sectionId,
+            boolean includeSubsections,
+            Integer maxChars,
+            Integer offsetChunks
+    ) {
         if (rulebookId == null) {
             throw new IllegalArgumentException("rulebookId must not be null");
         }
@@ -563,11 +761,31 @@ public class RulebookService {
             }
         }
 
-        String content = ruleChunkRepository
-                .findByRulebookIdAndSectionIdInOrderByChunkIndexAsc(rulebookId, includedSectionIds)
-                .stream()
-                .map(RuleChunk::getContent)
-                .collect(Collectors.joining("\n\n"));
+        List<RuleChunk> allChunks = ruleChunkRepository
+                .findByRulebookIdAndSectionIdInOrderByChunkIndexAsc(rulebookId, includedSectionIds);
+        int totalChunks = allChunks.size();
+        int safeOffset = (offsetChunks == null || offsetChunks < 0) ? 0 : offsetChunks;
+        int safeMaxChars = (maxChars == null || maxChars <= 0)
+                ? DEFAULT_SECTION_MAX_CHARS
+                : Math.min(maxChars, MAX_SECTION_MAX_CHARS);
+
+        StringBuilder contentBuilder = new StringBuilder();
+        int returnedChunks = 0;
+        for (int i = safeOffset; i < totalChunks; i++) {
+            String chunkContent = allChunks.get(i).getContent();
+            if (returnedChunks > 0 && contentBuilder.length() + 2 + chunkContent.length() > safeMaxChars) {
+                break;
+            }
+            if (returnedChunks > 0) {
+                contentBuilder.append("\n\n");
+            }
+            contentBuilder.append(chunkContent);
+            returnedChunks++;
+        }
+
+        int endExclusive = safeOffset + returnedChunks;
+        boolean truncated = safeOffset < totalChunks && endExclusive < totalChunks;
+        Integer nextOffsetChunks = truncated ? endExclusive : null;
 
         return new RuleSectionResponse(
                 rulebook.getId(),
@@ -578,7 +796,12 @@ public class RulebookService {
                 target.getSectionPath(),
                 startPage,
                 endPage,
-                content
+                totalChunks,
+                returnedChunks,
+                safeOffset,
+                truncated,
+                nextOffsetChunks,
+                contentBuilder.toString()
         );
     }
 

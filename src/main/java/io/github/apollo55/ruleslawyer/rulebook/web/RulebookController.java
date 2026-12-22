@@ -1,5 +1,6 @@
 package io.github.apollo55.ruleslawyer.rulebook.web;
 
+import io.github.apollo55.ruleslawyer.rulebook.dto.ImportJobResponse;
 import io.github.apollo55.ruleslawyer.rulebook.dto.ReembedResult;
 import io.github.apollo55.ruleslawyer.rulebook.dto.RuleChunkResponse;
 import io.github.apollo55.ruleslawyer.rulebook.dto.RuleSearchResponse;
@@ -7,8 +8,11 @@ import io.github.apollo55.ruleslawyer.rulebook.dto.RuleSectionResponse;
 import io.github.apollo55.ruleslawyer.rulebook.dto.RulebookMarkdownResponse;
 import io.github.apollo55.ruleslawyer.rulebook.dto.RulebookSummary;
 import io.github.apollo55.ruleslawyer.rulebook.dto.RulebookTocResponse;
+import io.github.apollo55.ruleslawyer.rulebook.service.ImportJobNotFoundException;
+import io.github.apollo55.ruleslawyer.rulebook.service.ImportJobService;
 import io.github.apollo55.ruleslawyer.rulebook.service.InvalidPdfException;
 import io.github.apollo55.ruleslawyer.rulebook.service.RuleChunkNotFoundException;
+import io.github.apollo55.ruleslawyer.rulebook.service.RulebookExtractor;
 import io.github.apollo55.ruleslawyer.rulebook.service.RulebookNotFoundException;
 import io.github.apollo55.ruleslawyer.rulebook.service.RulebookSectionNotFoundException;
 import io.github.apollo55.ruleslawyer.rulebook.service.RulebookService;
@@ -27,12 +31,14 @@ import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.net.URI;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Locale;
+import java.util.UUID;
 import java.util.stream.Collectors;
 
 /**
@@ -50,36 +56,50 @@ public class RulebookController {
     private static final MediaType TEXT_MARKDOWN_UTF8 = MediaType.parseMediaType("text/markdown;charset=UTF-8");
 
     private final RulebookService rulebookService;
+    private final ImportJobService importJobService;
 
     /**
-     * Creates a controller delegating rulebook operations to {@link RulebookService}.
+     * Creates a controller delegating rulebook operations to {@link RulebookService} and
+     * asynchronous ingestion jobs to {@link ImportJobService}.
      *
-     * @param rulebookService service backing rulebook ingestion, search, and retrieval
+     * @param rulebookService  service backing rulebook ingestion, search, and retrieval
+     * @param importJobService service managing background import jobs and status queries
      */
-    public RulebookController(RulebookService rulebookService) {
+    public RulebookController(RulebookService rulebookService, ImportJobService importJobService) {
         this.rulebookService = rulebookService;
+        this.importJobService = importJobService;
     }
 
     /**
      * Imports a rulebook from a multipart PDF ({@code .pdf}) or UTF-8 Markdown
      * ({@code .md}, {@code .markdown}) upload.
      *
-     * @param file       uploaded rulebook file
-     * @param title      human-readable title for the rulebook; must not be blank
-     * @param gameSystem tabletop RPG system name (e.g. {@code "D&D 5e"}); must not be blank
-     * @param language   optional FTS language (e.g. {@code "german"}, {@code "de"}, {@code "english"}, {@code "simple"})
-     * @return summary of the imported rulebook
-     * @throws IllegalArgumentException if the file format is unsupported, {@code language} is invalid, or a Markdown upload is not valid UTF-8
+     * @param file          uploaded rulebook file
+     * @param title         human-readable title for the rulebook; must not be blank
+     * @param gameSystem    tabletop RPG system name (e.g. {@code "D&D 5e"}); must not be blank
+     * @param language      optional FTS language (e.g. {@code "german"}, {@code "de"}, {@code "english"}, {@code "simple"})
+     * @param async         optional override controlling asynchronous execution; defaults to {@code true} for PDF uploads
+     *                      (HTTP 202 Accepted with a {@code Location} header) and {@code false} for Markdown uploads
+     *                      (HTTP 201 Created). Pass {@code async=false} for synchronous PDF import or {@code async=true} for async Markdown import
+     * @param extractor     optional PDF extractor backend override ({@code opendataloader} or {@code docling})
+     * @param readingOrder  optional OpenDataLoader reading order override ({@code xycut} or {@code off})
+     * @param useStructTree optional OpenDataLoader structure-tree override
+     * @return {@link RulebookSummary} (201 Created) when synchronous, or {@link ImportJobResponse} (202 Accepted) when async
+     * @throws IllegalArgumentException if the file format is unsupported, {@code language}/{@code extractor}/{@code readingOrder}
+     *                                  is invalid, or a Markdown upload is not valid UTF-8
      * @throws UncheckedIOException     if reading bytes from {@code file} fails
      * @throws InvalidPdfException      if an uploaded PDF is malformed or has no pages
      */
     @PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
-    @ResponseStatus(HttpStatus.CREATED)
-    public RulebookSummary uploadRulebook(
+    public ResponseEntity<?> uploadRulebook(
             @RequestParam("file") MultipartFile file,
             @RequestParam("title") @NotBlank String title,
             @RequestParam("gameSystem") @NotBlank String gameSystem,
-            @RequestParam(value = "language", required = false) String language
+            @RequestParam(value = "language", required = false) String language,
+            @RequestParam(value = "async", required = false) Boolean async,
+            @RequestParam(value = "extractor", required = false) String extractor,
+            @RequestParam(value = "readingOrder", required = false) String readingOrder,
+            @RequestParam(value = "useStructTree", required = false) Boolean useStructTree
     ) {
         try {
             byte[] bytes = file.getBytes();
@@ -92,10 +112,31 @@ public class RulebookController {
             // Check Markdown first so .md uploads with generic MIME types are decoded strictly as UTF-8.
             if (isMarkdownUpload(fileName, contentType)) {
                 String markdown = decodeUtf8Strict(bytes);
-                return rulebookService.importMarkdownRulebook(title, gameSystem, markdown, language);
+                if (Boolean.TRUE.equals(async)) {
+                    ImportJobResponse job = importJobService.submitMarkdownImport(title, gameSystem, markdown, language);
+                    return ResponseEntity.accepted()
+                            .location(URI.create("/api/rulebooks/jobs/" + job.jobId()))
+                            .body(job);
+                }
+                RulebookSummary summary = rulebookService.importMarkdownRulebook(title, gameSystem, markdown, language);
+                return ResponseEntity.status(HttpStatus.CREATED).body(summary);
             }
             if (isPdfUpload(fileName, contentType, bytes)) {
-                return rulebookService.importRulebook(title, gameSystem, bytes, language);
+                RulebookExtractor.ExtractionOptions extractionOptions =
+                        new RulebookExtractor.ExtractionOptions(extractor, readingOrder, useStructTree);
+                boolean runAsync = async == null || async;
+                if (runAsync) {
+                    ImportJobResponse job = importJobService.submitPdfImport(
+                            title, gameSystem, bytes, language, extractionOptions
+                    );
+                    return ResponseEntity.accepted()
+                            .location(URI.create("/api/rulebooks/jobs/" + job.jobId()))
+                            .body(job);
+                }
+                RulebookSummary summary = rulebookService.importRulebook(
+                        title, gameSystem, bytes, language, extractionOptions, null
+                );
+                return ResponseEntity.status(HttpStatus.CREATED).body(summary);
             }
             throw new IllegalArgumentException("Unsupported file type: upload a PDF (.pdf) or Markdown (.md) file");
         } catch (IOException e) {
@@ -109,19 +150,50 @@ public class RulebookController {
      * @param title      human-readable title for the rulebook; must not be blank
      * @param gameSystem tabletop RPG system name; must not be blank
      * @param language   optional FTS language (e.g. {@code "german"}, {@code "de"}, {@code "english"}, {@code "simple"})
+     * @param async      {@code true} to enqueue a background import job and return HTTP 202 with a {@code Location} header;
+     *                   {@code false} (default) to import synchronously and return HTTP 201
      * @param markdown   raw Markdown document content
-     * @return summary of the imported rulebook
+     * @return {@link RulebookSummary} (201 Created) when synchronous, or {@link ImportJobResponse} (202 Accepted) when async
      * @throws IllegalArgumentException if {@code title}, {@code gameSystem}, {@code language}, or {@code markdown} is invalid
      */
     @PostMapping(consumes = {"text/markdown", "text/x-markdown"})
-    @ResponseStatus(HttpStatus.CREATED)
-    public RulebookSummary uploadMarkdownRulebook(
+    public ResponseEntity<?> uploadMarkdownRulebook(
             @RequestParam("title") @NotBlank String title,
             @RequestParam("gameSystem") @NotBlank String gameSystem,
             @RequestParam(value = "language", required = false) String language,
+            @RequestParam(value = "async", defaultValue = "false") boolean async,
             @RequestBody String markdown
     ) {
-        return rulebookService.importMarkdownRulebook(title, gameSystem, markdown, language);
+        if (async) {
+            ImportJobResponse job = importJobService.submitMarkdownImport(title, gameSystem, markdown, language);
+            return ResponseEntity.accepted()
+                    .location(URI.create("/api/rulebooks/jobs/" + job.jobId()))
+                    .body(job);
+        }
+        RulebookSummary summary = rulebookService.importMarkdownRulebook(title, gameSystem, markdown, language);
+        return ResponseEntity.status(HttpStatus.CREATED).body(summary);
+    }
+
+    /**
+     * Lists tracked asynchronous import jobs ordered newest-first.
+     *
+     * @return list of import job status snapshots
+     */
+    @GetMapping("/jobs")
+    public List<ImportJobResponse> listImportJobs() {
+        return importJobService.listJobs();
+    }
+
+    /**
+     * Returns the current status and outcome of a specific asynchronous import job.
+     *
+     * @param jobId unique identifier of the import job
+     * @return current job snapshot
+     * @throws ImportJobNotFoundException if no job exists with {@code jobId}
+     */
+    @GetMapping("/jobs/{jobId}")
+    public ImportJobResponse getImportJob(@PathVariable UUID jobId) {
+        return importJobService.getJob(jobId);
     }
 
     private boolean isMarkdownUpload(String fileName, String contentType) {
@@ -277,24 +349,36 @@ public class RulebookController {
     }
 
     /**
-     * Returns the hierarchical table of contents for a rulebook.
+     * Returns a filtered and bounded hierarchical table of contents for a rulebook.
      *
      * @param rulebookId identifier of the rulebook
-     * @return table of contents listing sections and optional page ranges
+     * @param query      optional case-insensitive substring filter matched against section title and path
+     * @param maxDepth   optional maximum heading depth (inclusive)
+     * @param limit      optional maximum number of entries to return (default 100, max 500)
+     * @param offset     optional 0-based start offset into the matching entries (default 0)
+     * @return table of contents listing match totals, truncation flag, sections, and optional page ranges
      * @throws RulebookNotFoundException if no rulebook exists with {@code rulebookId}
      */
     @GetMapping("/{rulebookId}/toc")
-    public RulebookTocResponse getToc(@PathVariable Long rulebookId) {
-        return rulebookService.getToc(rulebookId);
+    public RulebookTocResponse getToc(
+            @PathVariable Long rulebookId,
+            @RequestParam(value = "query", required = false) String query,
+            @RequestParam(value = "maxDepth", required = false) Integer maxDepth,
+            @RequestParam(value = "limit", required = false) Integer limit,
+            @RequestParam(value = "offset", required = false) Integer offset
+    ) {
+        return rulebookService.getToc(rulebookId, query, maxDepth, limit, offset);
     }
 
     /**
-     * Returns the Markdown content of a rulebook section, optionally including nested subsections.
+     * Returns a size-bounded page of a rulebook section's Markdown content, optionally including nested subsections.
      *
      * @param rulebookId         identifier of the rulebook
      * @param sectionId          identifier of the section within {@code rulebookId}
      * @param includeSubsections {@code true} to include child subsections; {@code false} for only the target section
-     * @return assembled section Markdown content and page range metadata
+     * @param maxChars           optional soft character cap per response (default 12000, max 50000)
+     * @param offsetChunks       optional 0-based chunk offset for pagination (default 0)
+     * @return assembled section Markdown content, page range metadata, and pagination state
      * @throws RulebookNotFoundException        if no rulebook exists with {@code rulebookId}
      * @throws RulebookSectionNotFoundException if {@code sectionId} does not exist within {@code rulebookId}
      */
@@ -302,9 +386,11 @@ public class RulebookController {
     public RuleSectionResponse getSection(
             @PathVariable Long rulebookId,
             @PathVariable Long sectionId,
-            @RequestParam(value = "includeSubsections", defaultValue = "true") boolean includeSubsections
+            @RequestParam(value = "includeSubsections", defaultValue = "true") boolean includeSubsections,
+            @RequestParam(value = "maxChars", required = false) Integer maxChars,
+            @RequestParam(value = "offsetChunks", required = false) Integer offsetChunks
     ) {
-        return rulebookService.getSection(rulebookId, sectionId, includeSubsections);
+        return rulebookService.getSection(rulebookId, sectionId, includeSubsections, maxChars, offsetChunks);
     }
 
     /**
@@ -336,6 +422,18 @@ public class RulebookController {
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void deleteRulebook(@PathVariable Long rulebookId) {
         rulebookService.deleteRulebook(rulebookId);
+    }
+
+    /**
+     * Maps {@link ImportJobNotFoundException} to an HTTP 404 {@link ProblemDetail} response.
+     *
+     * @param ex missing-import-job exception
+     * @return 404 Not Found problem detail
+     */
+    @ExceptionHandler(ImportJobNotFoundException.class)
+    @ResponseStatus(HttpStatus.NOT_FOUND)
+    public ProblemDetail handleImportJobNotFound(ImportJobNotFoundException ex) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.NOT_FOUND, ex.getMessage());
     }
 
     /**

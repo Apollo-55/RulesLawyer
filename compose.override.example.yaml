@@ -29,5 +29,41 @@ services:
       # RULESLAWYER_EMBEDDING_PROVIDER: openai
       # OPENAI_API_KEY: your-openai-api-key-here
 
+      # --- Optional Default FTS Search Language (used when upload omits `language`) ---
+      # RULESLAWYER_FTS_DEFAULT_LANGUAGE: english
+
+      # --- Optional Docling-Serve PDF Extractor (start with `--profile docling`) ---
+      # RULESLAWYER_PDF_EXTRACTOR: docling
+      # RULESLAWYER_PDF_DOCLING_URL: http://docling-serve:5001
+      # RULESLAWYER_PDF_DOCLING_FALLBACK_TO_OPEN_DATA_LOADER: "true"
+
     # Uncomment when using Profile B (Local ONNX):
     # mem_limit: 3072m
+
+  # docling-serve:
+  #   environment:
+  #     # Unload Docling models after idle period (seconds) to free RAM.
+  #     DOCLING_SERVE_IDLE_UNLOAD_SECONDS: "300"
+  #
+  #   # --- Optional NVIDIA CUDA acceleration ---
+  #   # image: quay.io/docling-project/docling-serve-cu126:latest
+  #   # Podman CDI:
+  #   #   devices:
+  #   #     - nvidia.com/gpu=all
+  #   # Docker Compose:
+  #   #   deploy:
+  #   #     resources:
+  #   #       reservations:
+  #   #         devices:
+  #   #           - driver: nvidia
+  #   #             count: all
+  #   #             capabilities: [gpu]
+  #
+  #   # --- Optional AMD ROCm acceleration ---
+  #   # image: quay.io/docling-project/docling-serve-rocm:latest
+  #   # devices:
+  #   #   - /dev/kfd
+  #   #   - /dev/dri
+  #   # group_add:
+  #   #   - video
+  #   #   - render

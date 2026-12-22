@@ -13,10 +13,15 @@ flowchart TD
     REST["REST Clients (HTTP / curl / UI)"] --> CTRL["RulebookController (/api/rulebooks)"]
     MCP["MCP Clients / LLMs (Stateless WebMVC)"] --> TOOLS["RulebookMcpTools (5 MCP Tools)"]
 
-    CTRL --> SVC["RulebookService (Orchestration & Transactions)"]
+    CTRL --> JOBS["ImportJobService (Bounded In-Memory Async Jobs)"]
+    JOBS --> SVC
+    CTRL --> SVC
     TOOLS --> SVC
 
-    SVC --> EXT["OpenDataLoaderPdfExtractor (PDFBox + OpenDataLoader)"]
+    SVC --> EXT["DelegatingRulebookExtractor (OpenDataLoader / Docling-Serve)"]
+    EXT --> ODL["OpenDataLoaderPdfExtractor (PDFBox + OpenDataLoader)"]
+    EXT --> DOC["DoclingRulebookExtractor (async task API + fallback)"]
+    DOC -. "fallback when enabled" .-> ODL
     SVC --> PARSER["MarkdownDocumentParser (Sections & Path Hierarchy)"]
     PARSER --> CHUNKER["TextChunker (Chunks max 900 chars)"]
     SVC --> STORE["MarkdownStorageService (Disk Storage)"]
@@ -35,11 +40,15 @@ flowchart TD
 
 | Component | Responsibility | Source File |
 |---|---|---|
-| `RulebookController` | REST endpoints for upload, search, navigation, Markdown export, deletion, and re-embedding | [`RulebookController.java`](../src/main/java/io/github/apollo55/ruleslawyer/rulebook/web/RulebookController.java) |
+| `RulebookController` | REST endpoints for sync/async upload, job polling, search, navigation, Markdown export, deletion, and re-embedding | [`RulebookController.java`](../src/main/java/io/github/apollo55/ruleslawyer/rulebook/web/RulebookController.java) |
+| `ImportJobService` | Bounded in-memory async import job manager (`ConcurrentHashMap`, retains up to 100 most recent finished jobs, never evicts active jobs) with daemon executor (`ruleslawyer.import-jobs.max-concurrency`) | [`ImportJobService.java`](../src/main/java/io/github/apollo55/ruleslawyer/rulebook/service/ImportJobService.java) |
 | `RulebookMcpTools` & `McpToolConfig` | Registers the 5 `@Tool` methods via `MethodToolCallbackProvider` | [`RulebookMcpTools.java`](../src/main/java/io/github/apollo55/ruleslawyer/mcp/RulebookMcpTools.java) |
-| `RulebookService` | Central business logic for import, search, TOC/section/chunk retrieval, and re-embedding | [`RulebookService.java`](../src/main/java/io/github/apollo55/ruleslawyer/rulebook/service/RulebookService.java) |
-| `OpenDataLoaderPdfExtractor` | Implements `RulebookExtractor`; validates `%PDF-` header, counts pages via PDFBox, and extracts Markdown | [`OpenDataLoaderPdfExtractor.java`](../src/main/java/io/github/apollo55/ruleslawyer/rulebook/service/OpenDataLoaderPdfExtractor.java) |
-| `MarkdownDocumentParser` | Parses `#` headings, fenced code blocks, and page markers into sections and builds `sectionPath` | [`MarkdownDocumentParser.java`](../src/main/java/io/github/apollo55/ruleslawyer/rulebook/service/MarkdownDocumentParser.java) |
+| `RulebookService` | Central business logic for import, search, TOC/section/chunk retrieval, and re-embedding (emits `ImportJobStatus` progress callbacks when called asynchronously) | [`RulebookService.java`](../src/main/java/io/github/apollo55/ruleslawyer/rulebook/service/RulebookService.java) |
+| `DelegatingRulebookExtractor` | `@Primary` `RulebookExtractor` routing each extraction to `OpenDataLoaderPdfExtractor` or `DoclingRulebookExtractor` using per-request `ExtractionOptions` or `PdfExtractorProperties` | [`DelegatingRulebookExtractor.java`](../src/main/java/io/github/apollo55/ruleslawyer/rulebook/service/DelegatingRulebookExtractor.java) |
+| `OpenDataLoaderPdfExtractor` | Embedded `RulebookExtractor`; validates `%PDF-` header and PDFBox page count, applies `useStructTree`/`readingOrder`/`includeHeaderFooter`/`threads` layout options, and extracts Markdown | [`OpenDataLoaderPdfExtractor.java`](../src/main/java/io/github/apollo55/ruleslawyer/rulebook/service/OpenDataLoaderPdfExtractor.java) |
+| `DoclingRulebookExtractor` | External `RulebookExtractor` calling `docling-serve`'s async task API (`POST /v1/convert/file/async`, `GET /v1/status/poll/{task_id}`, `GET /v1/result/{task_id}`), rewriting page-break placeholders into `<!-- page: N -->` markers, with optional automatic fallback to OpenDataLoader | [`DoclingRulebookExtractor.java`](../src/main/java/io/github/apollo55/ruleslawyer/rulebook/service/DoclingRulebookExtractor.java) |
+| `PdfExtractorProperties` | `@ConfigurationProperties("ruleslawyer.pdf")` holding extractor, OpenDataLoader layout, and Docling-Serve settings plus `validateExtractor`/`validateReadingOrder` helpers | [`PdfExtractorProperties.java`](../src/main/java/io/github/apollo55/ruleslawyer/rulebook/service/PdfExtractorProperties.java) |
+| `MarkdownDocumentParser` | Parses `#` headings (aligning preamble level with the first explicit heading and keeping colon-labels / key-value lines inline as bold text), fenced code blocks, and page markers into sections and builds `sectionPath` | [`MarkdownDocumentParser.java`](../src/main/java/io/github/apollo55/ruleslawyer/rulebook/service/MarkdownDocumentParser.java) |
 | `TextChunker` | Splits blocks into page-annotated chunks up to `DEFAULT_MAX_CHARS = 900` | [`TextChunker.java`](../src/main/java/io/github/apollo55/ruleslawyer/rulebook/service/TextChunker.java) |
 | `MarkdownStorageService` | Writes and reads full `.md` files under `ruleslawyer.storage.markdown-dir` (`./data/markdown`) | [`MarkdownStorageService.java`](../src/main/java/io/github/apollo55/ruleslawyer/rulebook/service/MarkdownStorageService.java) |
 | `ChunkEmbeddingService` | Generates 384-dimensional vectors in batches (including E5 prefix handling) | [`ChunkEmbeddingService.java`](../src/main/java/io/github/apollo55/ruleslawyer/rulebook/service/ChunkEmbeddingService.java) |
@@ -55,7 +64,7 @@ flowchart TD
 flowchart LR
     REQ["POST /api/rulebooks"] --> CHECK{"File Format / Content-Type"}
 
-    CHECK -- "PDF (.pdf / application/pdf)" --> PDF["OpenDataLoaderPdfExtractor (PDFBox Page Count + OpenDataLoaderPDF)"]
+    CHECK -- "PDF (.pdf / application/pdf)" --> PDF["DelegatingRulebookExtractor (OpenDataLoader or Docling-Serve + fallback)"]
     PDF -- "Markdown with page-N markers" --> PARSE["MarkdownDocumentParser (Headings, Fences, Page Markers)"]
 
     CHECK -- "Markdown (.md / text/markdown)" --> MDIN["UTF-8 Validation (skips PDF extraction)"]
@@ -76,7 +85,38 @@ flowchart LR
 
 ### Processing Details
 
-- **PDF Extraction (`OpenDataLoaderPdfExtractor`):** Verifies non-empty bytes and a `%PDF-` header within the first 1024 bytes, determines page count via `Loader.loadPDF(pdfBytes)` (Apache PDFBox), and invokes `OpenDataLoaderPDF.processFile(...)` with image output disabled (`IMAGE_OUTPUT_OFF`) and page separator ``\n\n<!-- page: %page-number% -->\n\n``.
+- **PDF Extraction (`DelegatingRulebookExtractor`, `OpenDataLoaderPdfExtractor`, `DoclingRulebookExtractor`):**
+  - Both backends share header and page-count validation (`OpenDataLoaderPdfExtractor.validatePdfAndCountPages`: non-empty bytes, `%PDF-` header within the first 1024 bytes, Apache PDFBox `Loader.loadPDF`).
+  - `DelegatingRulebookExtractor` (`@Primary`) resolves the backend from optional per-request `ExtractionOptions(extractor, readingOrder, useStructTree)` or `ruleslawyer.pdf.extractor` (`opendataloader` or `docling`), rejecting invalid values with `IllegalArgumentException` (`400 Bad Request`).
+  - **`OpenDataLoaderPdfExtractor` (default):** Invokes `OpenDataLoaderPDF.processFile(...)` with `IMAGE_OUTPUT_OFF`, page separator ``\n\n<!-- page: %page-number% -->\n\n``, and configurable `useStructTree`, `readingOrder` (`xycut` or `off`), `includeHeaderFooter`, and `threads`.
+  - **`DoclingRulebookExtractor` (optional sidecar):** Submits multipart `POST {doclingUrl}/v1/convert/file/async` (`files`, `to_formats=md`, `do_ocr`, `md_page_break_placeholder`), long-polls `GET /v1/status/poll/{task_id}?wait=5` until a terminal status or the overall `docling-timeout-seconds` deadline (avoiding `DOCLING_SERVE_MAX_SYNC_WAIT=120` timeouts on large PDFs), and fetches `GET /v1/result/{task_id}`. Sanitizes literal `\\t`/real `\t` artifacts outside fenced code blocks and rewrites page-break placeholders into sequential ``\n\n<!-- page: N -->\n\n`` markers (always prepending page 1). On connection error, timeout, non-2xx HTTP, failed task status, or missing `document.md_content`, logs a warning and falls back to `OpenDataLoaderPdfExtractor` when `docling-fallback-to-open-data-loader=true` (otherwise throws `InvalidPdfException`).
+  - **Optional `docling-serve` sidecar:** Defined in [`compose.yaml`](../compose.yaml) under `profiles: ["docling"]` (`quay.io/docling-project/docling-serve-cpu:latest`, `mem_limit: 4096m`, `DOCLING_SERVE_IDLE_UNLOAD_SECONDS: "300"`, persistent `ruleslawyer_docling_cache` volume, `/health` healthcheck).
+
+### PDF Extractor Configuration (`ruleslawyer.pdf.*`)
+
+Configured via [`PdfExtractorProperties`](../src/main/java/io/github/apollo55/ruleslawyer/rulebook/service/PdfExtractorProperties.java) and [`application.yaml`](../src/main/resources/application.yaml):
+
+| Property | Env Variable | Default | Description |
+|---|---|---|---|
+| `ruleslawyer.pdf.extractor` | `RULESLAWYER_PDF_EXTRACTOR` | `opendataloader` | Active extractor backend (`opendataloader` or `docling`) |
+| `ruleslawyer.pdf.use-struct-tree` | `RULESLAWYER_PDF_USE_STRUCT_TREE` | `true` | Whether OpenDataLoader uses the PDF structure tree when present |
+| `ruleslawyer.pdf.reading-order` | `RULESLAWYER_PDF_READING_ORDER` | `xycut` | OpenDataLoader reading order (`xycut` or `off`) |
+| `ruleslawyer.pdf.include-header-footer` | `RULESLAWYER_PDF_INCLUDE_HEADER_FOOTER` | `false` | Whether OpenDataLoader includes detected page headers and footers |
+| `ruleslawyer.pdf.threads` | `RULESLAWYER_PDF_THREADS` | `1` | Worker thread count passed to OpenDataLoader |
+| `ruleslawyer.pdf.docling-url` | `RULESLAWYER_PDF_DOCLING_URL` | `http://localhost:5001` | Base URL of the `docling-serve` instance |
+| `ruleslawyer.pdf.docling-timeout-seconds` | `RULESLAWYER_PDF_DOCLING_TIMEOUT_SECONDS` | `1800` | Overall deadline (in seconds) for submitting and polling a Docling-Serve async conversion task |
+| `ruleslawyer.pdf.docling-fallback-to-open-data-loader` | `RULESLAWYER_PDF_DOCLING_FALLBACK_TO_OPEN_DATA_LOADER` | `true` | Automatically fall back to OpenDataLoader if Docling-Serve fails |
+| `ruleslawyer.pdf.docling-do-ocr` | `RULESLAWYER_PDF_DOCLING_DO_OCR` | `false` | Enable OCR inside Docling-Serve |
+| `ruleslawyer.pdf.docling-page-break-placeholder` | `RULESLAWYER_PDF_DOCLING_PAGE_BREAK_PLACEHOLDER` | `<!-- ruleslawyer-page-break -->` | Placeholder rewritten to sequential `<!-- page: N -->` markers |
+
+### Async Upload Jobs (`ImportJobService`)
+
+Both `POST /api/rulebooks` endpoints support asynchronous ingestion to avoid HTTP timeouts on large PDFs or slow embedding batches: **PDF uploads default to `async=true`** (`202 Accepted`; pass `?async=false` for synchronous `201 Created`), while **Markdown uploads default to `async=false`** (`201 Created`; pass `?async=true` to enqueue).
+
+- **Fail-fast validation:** `title`, `gameSystem`, payload bytes/content (valid `%PDF-` / PDFBox parse & page count for PDFs, no NUL byte for Markdown), `language`, and PDF extraction options (`extractor`, `readingOrder`) are validated synchronously before enqueuing, returning `400 Bad Request` immediately on invalid requests.
+- **Response & polling:** Async requests return `202 Accepted` with `Location: /api/rulebooks/jobs/{jobId}` and an [`ImportJobResponse`](../src/main/java/io/github/apollo55/ruleslawyer/rulebook/dto/ImportJobResponse.java) (`jobId`, `status`, `title`, `gameSystem`, `language`, `rulebookId`, `rulebook`, `errorMessage`, `createdAt`, `startedAt`, `completedAt`).
+- **Status lifecycle ([`ImportJobStatus`](../src/main/java/io/github/apollo55/ruleslawyer/rulebook/dto/ImportJobStatus.java)):** `QUEUED` → `EXTRACTING` (PDF only) → `PARSING` → `EMBEDDING` (when embeddings are enabled) → `COMPLETED` (with `rulebookId` & `RulebookSummary`) or `FAILED` (with safe `errorMessage`).
+- **Concurrency & retention:** Runs on a bounded daemon thread pool (`ruleslawyer.import-jobs.max-concurrency` / `RULESLAWYER_IMPORT_JOBS_MAX_CONCURRENCY`, default `1`). Keeps up to 100 most recent terminal jobs in memory without ever evicting active jobs.
 - **Direct Markdown (`importMarkdownRulebook`):** Validates strict UTF-8 decoding (for multipart uploads via `decodeUtf8Strict`) and rejects binary null bytes (`\0`). If ``<!-- page: N -->`` markers are already present in the Markdown, `MarkdownDocumentParser` preserves page numbers; otherwise `page_count` defaults to `0` (or the highest observed marker).
 - **Structuring & Chunking:** `MarkdownDocumentParser` maintains a heading stack to construct `section_path` (e.g., `Combat > Actions in Combat > Grapple`, truncated to 1000 characters). Text before the first heading is titled `"Introduction"` (or the document fallback `title` when no headings exist). `TextChunker` splits oversized blocks (> 900 chars) at sentence boundaries, or line-by-line for tables (`|`) and fenced code blocks (```` ``` ````, `~~~`).
 - **Disk Persistence (`MarkdownStorageService`):** Stores the full Markdown document as `<rulebookId>-<slug>.md` in `ruleslawyer.storage.markdown-dir` (default `./data/markdown`) with path-traversal protection (`resolveSafe`).
@@ -274,16 +314,18 @@ flowchart LR
 
 | Method & Path | Content-Type / Parameters | Response & Status | Description |
 |---|---|---|---|
-| `POST /api/rulebooks` | `multipart/form-data`: `file` (PDF or `.md`/`.markdown`), `title`, `gameSystem`, `language` *(opt.)* | `201 Created` (`RulebookSummary`) | Imports a rulebook from a PDF (via OpenDataLoader) or Markdown file with optional FTS language (`de`, `german`, `en`, `fr`, `simple`, …). |
-| `POST /api/rulebooks` | `text/markdown` or `text/x-markdown`: query `title`, `gameSystem`, `language` *(opt.)*; body: Markdown text | `201 Created` (`RulebookSummary`) | Direct Markdown import without multipart wrapping. |
+| `POST /api/rulebooks` | `multipart/form-data`: `file` (PDF or `.md`/`.markdown`), `title`, `gameSystem`, `language` *(opt.)*, `extractor` *(opt., `opendataloader\|docling`)*, `readingOrder` *(opt., `xycut\|off`)*, `useStructTree` *(opt., bool)*, `async` *(opt., default `true` for PDF, `false` for Markdown)* | `202 Accepted` (`ImportJobResponse` + `Location`) or `201 Created` (`RulebookSummary`) | Imports a PDF (async by default via `DelegatingRulebookExtractor`) or Markdown file (sync by default). |
+| `POST /api/rulebooks` | `text/markdown` or `text/x-markdown`: query `title`, `gameSystem`, `language` *(opt.)*, `async` *(opt., default `false`)*; body: Markdown text | `201 Created` (`RulebookSummary`) or `202 Accepted` (`ImportJobResponse` + `Location`) | Direct Markdown import without multipart wrapping, synchronously or asynchronously. |
+| `GET /api/rulebooks/jobs` | – | `200 OK` (`List<ImportJobResponse>`) | Lists tracked async import jobs ordered by `createdAt` descending. |
+| `GET /api/rulebooks/jobs/{jobId}` | Path `jobId` (`UUID`) | `200 OK` (`ImportJobResponse`) or `404 Not Found` | Polls status and final result (or safe error message) of an async import job. |
 | `GET /api/rulebooks` | Query `gameSystem` *(optional)* | `200 OK` (`List<RulebookSummary>`) | Lists all rulebooks or filters case-insensitively by `gameSystem`. |
 | `GET /api/rulebooks/search` | Query `query` *(required)*, `rulebookId` *(opt.)*, `page` *(opt., 0)*, `maxResults` *(opt., 10, max 25)*, `mode` *(opt., `HYBRID\|KEYWORD\|SEMANTIC`)* | `200 OK` (`RuleSearchResponse`) | Searches rulebooks using the selected search mode, returning `score` and `hasMore`. |
 | `PATCH /api/rulebooks/{rulebookId}/language` | Path `rulebookId`, query `language` *(required)* | `200 OK` (`RulebookSummary`) | Updates a rulebook's FTS language and re-indexes its chunks via the database trigger. |
 | `POST /api/rulebooks/{rulebookId}/re-embed` | Path `rulebookId` | `200 OK` (`ReembedResult`) | Re-computes embeddings for one rulebook using the active embedding provider. |
 | `POST /api/rulebooks/re-embed` | – | `200 OK` (`List<ReembedResult>`) | Re-computes embeddings for all stored rulebooks. |
 | `GET /api/rulebooks/{rulebookId}/markdown` | Path `rulebookId`, query `download` *(opt., default `false`)* | `200 OK` (`text/markdown;charset=UTF-8`) | Returns the stored Markdown file (or as an attachment when `download=true`). |
-| `GET /api/rulebooks/{rulebookId}/toc` | Path `rulebookId` | `200 OK` (`RulebookTocResponse`) | Returns the table of contents (`sectionId`, `level`, `title`, `sectionPath`, page range). |
-| `GET /api/rulebooks/{rulebookId}/sections/{sectionId}` | Path `rulebookId`, `sectionId`, query `includeSubsections` *(opt., default `true`)* | `200 OK` (`RuleSectionResponse`) | Returns the full Markdown content of a section, optionally including subsections. |
+| `GET /api/rulebooks/{rulebookId}/toc` | Path `rulebookId`, query `query` *(opt.)*, `maxDepth` *(opt.)*, `limit` *(opt., 100, max 500)*, `offset` *(opt., 0)* | `200 OK` (`RulebookTocResponse`) | Returns a filtered and bounded table of contents (`totalEntries`, `truncated`, `entries`). |
+| `GET /api/rulebooks/{rulebookId}/sections/{sectionId}` | Path `rulebookId`, `sectionId`, query `includeSubsections` *(opt., default `true`)*, `maxChars` *(opt., 12000, max 50000)*, `offsetChunks` *(opt., 0)* | `200 OK` (`RuleSectionResponse`) | Returns a chunk-aligned page of a section's Markdown content (`totalChunks`, `returnedChunks`, `truncated`, `nextOffsetChunks`). |
 | `GET /api/rulebooks/{rulebookId}/chunks/{chunkId}` | Path `rulebookId`, `chunkId`, query `context` *(opt., `0..3`, default `0`)* | `200 OK` (`RuleChunkResponse`) | Returns a single chunk, optionally with preceding and following neighbor chunks. |
 | `DELETE /api/rulebooks/{rulebookId}` | Path `rulebookId` | `204 No Content` | Deletes the rulebook, its sections/chunks (`ON DELETE CASCADE`), and the `.md` file on disk. |
 | `GET /actuator/health`, `GET /actuator/info` | – | `200 OK` | Spring Boot Actuator health and info endpoints. |
@@ -296,6 +338,6 @@ Errors in `RulebookController` are returned as RFC 7807 `ProblemDetail` payloads
 |---|---|---|---|
 | `list_rulebooks` | `gameSystem` | `String` *(optional)* | Lists available rulebooks, optionally filtered by game system. |
 | `search_rules` | `query`<br>`rulebookId`<br>`page`<br>`maxResults`<br>`mode` | `String` *(required)*<br>`Long` *(optional)*<br>`Integer` *(optional, default `0`)*<br>`Integer` *(optional, default `10`, max `25`)*<br>`SearchMode` *(optional, default `HYBRID`: `HYBRID`, `KEYWORD`, `SEMANTIC`)* | Searches rulebooks via hybrid, keyword, or semantic search; returns matching chunks with `chunkId`, `sectionId`, `sectionPath`, `pageNumber`, `score`, and `hasMore`. |
-| `get_rulebook_toc` | `rulebookId` | `Long` *(required)* | Returns the table of contents of a rulebook for targeted section lookup. |
-| `get_rulebook_section` | `rulebookId`<br>`sectionId`<br>`includeSubsections` | `Long` *(required)*<br>`Long` *(required)*<br>`Boolean` *(optional, default `true`)* | Retrieves the full Markdown content of a section, optionally including nested subsections. |
+| `get_rulebook_toc` | `rulebookId`<br>`query`<br>`maxDepth`<br>`limit`<br>`offset` | `Long` *(required)*<br>`String` *(optional)*<br>`Integer` *(optional)*<br>`Integer` *(optional, default `100`, max `500`)*<br>`Integer` *(optional, default `0`)* | Returns a filtered and bounded table of contents (`totalEntries`, `truncated`, `entries`). |
+| `get_rulebook_section` | `rulebookId`<br>`sectionId`<br>`includeSubsections`<br>`maxChars`<br>`offsetChunks` | `Long` *(required)*<br>`Long` *(required)*<br>`Boolean` *(optional, default `true`)*<br>`Integer` *(optional, default `12000`, max `50000`)*<br>`Integer` *(optional, default `0`)* | Retrieves a chunk-aligned page of a section's Markdown content, optionally including nested subsections and `nextOffsetChunks` pagination. |
 | `get_rule_chunk` | `rulebookId`<br>`chunkId`<br>`context` | `Long` *(required)*<br>`Long` *(required)*<br>`Integer` *(optional, `0..3`, default `0`)* | Retrieves a specific chunk by `chunkId`, optionally with `before`/`after` neighboring chunks. |

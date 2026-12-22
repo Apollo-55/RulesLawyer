@@ -23,10 +23,11 @@ Instead of relying on an AI assistant's fuzzy memory of game rules, RulesLawyer 
 
 ### Key Features
 
-- **PDF & Direct Markdown Support:** Converts multi-column RPG PDFs via OpenDataLoader PDF, or skips PDF extraction entirely when you upload `.md` files or raw Markdown.
-- **Cross-Language & Exact Search (`HYBRID`, `KEYWORD`, `SEMANTIC`):** Combines `simple` + per-rulebook PostgreSQL full-text search (configurable across all 29 built-in Snowball languages such as `english`, `german`, `french`, `spanish`, etc., via `RULESLAWYER_FTS_DEFAULT_LANGUAGE`, upload `language`, or `PATCH /api/rulebooks/{id}/language`) with 384-dimensional vector embeddings using Reciprocal Rank Fusion (RRF).
-- **Flexible Embedding Providers:** Run 100% locally on CPU via ONNX (`transformers`), offload embeddings to **Google Gemini** or **OpenAI** to save RAM, or disable vectors (`none`) for keyword-only search — and re-embed existing books anytime without re-uploading PDFs.
-- **MCP Server (`rules-lawyer`):** Exposes five ready-to-use tools (`list_rulebooks`, `search_rules`, `get_rulebook_toc`, `get_rulebook_section`, `get_rule_chunk`) over stateless HTTP/WebMVC for AI clients.
+- **PDF & Direct Markdown Ingestion:** Embedded OpenDataLoader PDF (configurable `readingOrder` & `useStructTree`), optional `docling-serve` sidecar with automatic fallback, direct `.md`/`text/markdown` upload, and async-by-default PDF imports (`202 Accepted` + job polling; `?async=false` for sync).
+- **Multilingual Hybrid Search (`HYBRID`, `KEYWORD`, `SEMANTIC`):** Combines `simple` + per-rulebook PostgreSQL full-text search (29 built-in Snowball languages via `RULESLAWYER_FTS_DEFAULT_LANGUAGE`, upload `language`, or `PATCH /api/rulebooks/{id}/language`) with 384-dimensional `pgvector` embeddings via Reciprocal Rank Fusion (RRF).
+- **Token-Efficient Navigation:** Filterable and bounded table of contents (`query`, `maxDepth`, `limit`, `offset`), chunk-paginated section reads (`maxChars`, `offsetChunks`), and chunk-level neighbor context (`0`–`3`).
+- **Flexible Embedding Providers:** `google-genai`, `openai`, local ONNX `transformers`, or `none` — switchable anytime with in-place `re-embed`.
+- **Stateless MCP Server (`rules-lawyer`):** Exposes 5 tools (`list_rulebooks`, `search_rules`, `get_rulebook_toc`, `get_rulebook_section`, `get_rule_chunk`) over HTTP/WebMVC for AI clients.
 
 ---
 
@@ -58,6 +59,20 @@ Instead of relying on an AI assistant's fuzzy memory of game rules, RulesLawyer 
    curl http://127.0.0.1:8080/actuator/health
    # Expected: {"groups":["liveness","readiness"],"status":"UP"}
    ```
+
+4. *(Optional)* **Enable the Docling-Serve PDF extractor sidecar:**
+
+   Uncomment the `docling-serve` section and `RULESLAWYER_PDF_EXTRACTOR: docling` variables in `compose.override.yaml`, then start with the `docling` profile:
+
+   ```bash
+   podman compose --profile docling up -d
+   # or with Docker:
+   docker compose --profile docling up -d
+   ```
+
+   - **Low-RAM idle unload:** `compose.yaml` sets `DOCLING_SERVE_IDLE_UNLOAD_SECONDS: "300"`, `DOCLING_SERVE_OPTIONS_CACHE_SIZE: "1"`, `DOCLING_SERVE_ENG_LOC_NUM_WORKERS: "1"`, `UVICORN_WORKERS: "1"`, and `mem_limit: 4096m`, unloading Docling models after 5 minutes of inactivity and caching weights in the `ruleslawyer_docling_cache` volume.
+   - **Automatic fallback:** With `RULESLAWYER_PDF_DOCLING_FALLBACK_TO_OPEN_DATA_LOADER=true` (the default), RulesLawyer automatically falls back to embedded OpenDataLoader if `docling-serve` is unreachable, times out, or returns an error.
+   - **Optional GPU acceleration:** Commented examples in [`compose.override.example.yaml`](compose.override.example.yaml) show switching the image to NVIDIA CUDA (`quay.io/docling-project/docling-serve-cu126:latest`, via Podman CDI or Docker `deploy.resources.reservations.devices`) or AMD ROCm (`quay.io/docling-project/docling-serve-rocm:latest`, with `/dev/kfd` and `/dev/dri`).
 
 ---
 
@@ -101,18 +116,32 @@ See [`deploy/quadlet/README.md`](deploy/quadlet/README.md) for the step-by-step 
 
 ### Upload a Rulebook
 
-**From PDF:**
+**From PDF (async by default):**
 
 ```bash
-curl -X POST http://127.0.0.1:8080/api/rulebooks \
+# Returns 202 Accepted with Location: /api/rulebooks/jobs/<jobId>
+# (Pass ?async=false for synchronous 201 Created)
+curl -i -X POST http://127.0.0.1:8080/api/rulebooks \
   -F "file=@src/test/resources/SRD_CC_v5.2.1.pdf" \
   -F "title=System Reference Document 5.2.1" \
   -F "gameSystem=D&D 5e (2024)" \
   -F "language=en"
-```
-*(The optional `language` parameter accepts PostgreSQL configuration names like `german`, ISO codes like `de`, BCP-47 tags like `de-DE`, or `simple`; omitting it uses `RULESLAWYER_FTS_DEFAULT_LANGUAGE`, defaulting to `english`. Existing books can be switched anytime via `PATCH /api/rulebooks/{rulebookId}/language?language=german`.)*
 
-**Directly from a Markdown file (multipart or raw `text/markdown`):**
+# Poll job status (QUEUED -> EXTRACTING -> PARSING -> EMBEDDING -> COMPLETED | FAILED)
+curl http://127.0.0.1:8080/api/rulebooks/jobs/<jobId>
+
+# List all tracked import jobs (newest first)
+curl http://127.0.0.1:8080/api/rulebooks/jobs
+```
+
+Optional PDF upload parameters:
+- `language`: PostgreSQL FTS config (`german`), ISO code (`de`), BCP-47 tag (`de-DE`), or `simple` (defaults to `RULESLAWYER_FTS_DEFAULT_LANGUAGE`, `english`).
+- `extractor`: `opendataloader` or `docling`.
+- `readingOrder`: `xycut` or `off` (OpenDataLoader).
+- `useStructTree`: `true` or `false` (OpenDataLoader).
+- `async`: defaults to `true` for PDFs and `false` for Markdown; invalid PDFs or options fail fast with `400 Bad Request` before queuing.
+
+**Directly from a Markdown file (sync by default; pass `?async=true` for async):**
 
 ```bash
 # Multipart .md upload (skips PDF extraction)
@@ -139,14 +168,17 @@ curl -G http://127.0.0.1:8080/api/rulebooks/search \
 # List all rulebooks (optional ?gameSystem=... filter)
 curl http://127.0.0.1:8080/api/rulebooks
 
-# Get Table of Contents (returns sectionId, level, title, sectionPath, startPage, endPage)
-curl http://127.0.0.1:8080/api/rulebooks/1/toc
+# Get Table of Contents (optional ?query=, ?maxDepth=, ?limit=100, ?offset=0; returns totalEntries, truncated, entries)
+curl "http://127.0.0.1:8080/api/rulebooks/1/toc?query=Heiltrank&maxDepth=2&limit=50"
 
-# Read a full chapter or section (?includeSubsections=true by default)
-curl "http://127.0.0.1:8080/api/rulebooks/1/sections/42?includeSubsections=true"
+# Read a chapter or section (optional ?includeSubsections=true, ?maxChars=12000, ?offsetChunks=0)
+curl "http://127.0.0.1:8080/api/rulebooks/1/sections/42?includeSubsections=true&maxChars=12000"
 
 # Read a specific chunk with surrounding context chunks (0..3)
 curl "http://127.0.0.1:8080/api/rulebooks/1/chunks/105?context=1"
+
+# Switch FTS language for an existing rulebook without re-uploading
+curl -X PATCH "http://127.0.0.1:8080/api/rulebooks/1/language?language=german"
 
 # Download the stored Markdown file
 curl "http://127.0.0.1:8080/api/rulebooks/1/markdown?download=true" -o rulebook.md
@@ -163,8 +195,8 @@ RulesLawyer exposes a stateless Spring AI MCP server (`name: rules-lawyer`, `pro
 |---|---|
 | `list_rulebooks` | List loaded rulebooks, optionally filtered by `gameSystem`. |
 | `search_rules` | Search rules using `HYBRID` (default), `KEYWORD`, or `SEMANTIC` mode with pagination. |
-| `get_rulebook_toc` | Retrieve the section hierarchy (`sectionId`, `sectionPath`, page range) of a book. |
-| `get_rulebook_section` | Read a full chapter/section by `sectionId` (with or without subsections). |
+| `get_rulebook_toc` | Retrieve a filtered and bounded table of contents (`query`, `maxDepth`, `limit` default 100 / max 500, `offset`) with `totalEntries` and `truncated`. |
+| `get_rulebook_section` | Read a size-bounded page of a chapter/section by `sectionId` (`includeSubsections`, `maxChars` default 12000 / max 50000, `offsetChunks`, `nextOffsetChunks`). |
 | `get_rule_chunk` | Read a specific chunk by `chunkId` with optional neighboring context (`0`–`3`). |
 
 ---
@@ -192,8 +224,6 @@ curl -X POST http://127.0.0.1:8080/api/rulebooks/re-embed
 curl -X POST http://127.0.0.1:8080/api/rulebooks/1/re-embed
 ```
 
-> **Production security note:** [`compose.yaml`](compose.yaml) and [`deploy/quadlet/`](deploy/quadlet/README.md) bind ports `8080` and `5432` to `127.0.0.1` by default. On a public VM, keep them bound to localhost and place an authenticated TLS reverse proxy (such as Caddy or Nginx) in front of `127.0.0.1:8080`.
-
 ---
 
 ## Technical Details
@@ -204,7 +234,7 @@ curl -X POST http://127.0.0.1:8080/api/rulebooks/1/re-embed
 |---|---|
 | Language & Framework | Java 21, Spring Boot 4.2.0, Spring AI 2.1.0 |
 | Database & Migrations | PostgreSQL 17 (`docker.io/pgvector/pgvector:pg17`), `pgvector` (HNSW `vector_cosine_ops`, `vector(384)`), `tsvector` + GIN, `pg_trgm`, Flyway |
-| PDF & Markdown | `opendataloader-pdf-core` 2.5.0, Apache PDFBox 3.0.3 |
+| PDF & Markdown | `opendataloader-pdf-core` 2.5.0, Apache PDFBox 3.0.3, optional `docling-serve` sidecar |
 | Embeddings | Spring AI Transformers ONNX, Google GenAI Embedding, OpenAI Embedding |
 | API & MCP | Spring WebMVC (`50MB` multipart limit), Spring AI MCP Server WebMVC (`STATELESS`), Spring Boot Actuator (`health`, `info`) |
 | Testing | JUnit 5, Testcontainers (`pgvector/pgvector:pg17`), MockMvc |
@@ -216,6 +246,15 @@ curl -X POST http://127.0.0.1:8080/api/rulebooks/1/re-embed
 | `POSTGRES_HOST` / `POSTGRES_PORT` / `POSTGRES_DB` | `localhost` / `5432` / `ruleslawyer` | PostgreSQL connection target |
 | `POSTGRES_USER` / `POSTGRES_PASSWORD` | `ruleslawyer` / `ruleslawyer` | PostgreSQL credentials |
 | `RULESLAWYER_MARKDOWN_DIR` | `./data/markdown` | Directory where stored `.md` files are written |
+| `RULESLAWYER_IMPORT_JOBS_MAX_CONCURRENCY` | `1` | Maximum concurrent background import jobs (`?async=true`) |
+| `RULESLAWYER_PDF_EXTRACTOR` | `opendataloader` | Default PDF extraction backend (`opendataloader` or `docling`) |
+| `RULESLAWYER_PDF_READING_ORDER` | `xycut` | OpenDataLoader reading order (`xycut` or `off`) |
+| `RULESLAWYER_PDF_USE_STRUCT_TREE` | `true` | Whether OpenDataLoader uses the PDF structure tree when present |
+| `RULESLAWYER_PDF_DOCLING_URL` | `http://localhost:5001` | Base URL of optional `docling-serve` sidecar |
+| `RULESLAWYER_PDF_DOCLING_FALLBACK_TO_OPEN_DATA_LOADER` | `true` | Fall back to OpenDataLoader when Docling-Serve fails |
+| `RULESLAWYER_PDF_DOCLING_TIMEOUT_SECONDS` | `1800` | Overall deadline (in seconds) for submitting and polling a Docling-Serve async task |
+| `RULESLAWYER_PDF_DOCLING_DO_OCR` | `false` | Enable OCR inside Docling-Serve |
+| `RULESLAWYER_FTS_DEFAULT_LANGUAGE` | `english` | Default PostgreSQL FTS language for rulebooks uploaded without an explicit `language` |
 | `RULESLAWYER_EMBEDDING_PROVIDER` | `transformers` | `transformers`, `google-genai`, `openai`, or `none` |
 | `RULESLAWYER_EMBEDDING_BATCH_SIZE` | `64` | Chunks embedded per batch (use `8` to reduce local ONNX RAM spikes) |
 | `RULESLAWYER_TRANSFORMER_MODEL_URI` | `Xenova/multilingual-e5-small` (`model.onnx`) | ONNX model URI (can point to `model_quantized.onnx` or a local file) |
@@ -249,6 +288,6 @@ Integration and E2E tests spin up a `pgvector/pgvector:pg17` container automatic
 
 - [Architecture & Mermaid Diagrams (`docs/ARCHITECTURE.md`)](docs/ARCHITECTURE.md) – System architecture, ingestion pipelines, hybrid RRF SQL flow, database ER diagram, and complete REST & MCP specifications.
 - [Podman Quadlet Setup (`deploy/quadlet/README.md`)](deploy/quadlet/README.md) – Rootless systemd container deployment for Linux VMs.
-- [Roadmap & Backlog (`TODO.md`)](TODO.md) – Completed milestones and planned future upgrades (Docling sidecar, cloud OCR, in-place Markdown re-indexing).
+- [Roadmap & Backlog (`TODO.md`)](TODO.md) – Completed milestones and planned future upgrades (authentication, web UI, Foundry VTT module, cloud OCR, in-place Markdown re-indexing).
 - [License (`LICENSE`)](LICENSE) – RulesLawyer source code is licensed under the **MIT License**.
 - [Attribution Notice (`NOTICE.md`)](NOTICE.md) – Creative Commons Attribution 4.0 (CC-BY-4.0) notice for the included SRD 5.2.1 test material.

@@ -10,8 +10,8 @@
 - [ ] Add GitHub Actions
 
 ## Problems (Phase 2.5)
-- [ ] In multi-column PDFs: left and right columns are nested within each other
-- [ ] Table of Contents sometimes includes full sections; this costs tokens.
+- [x] In multi-column PDFs: left and right columns are nested within each other (solved via optional `docling-serve` sidecar + OpenDataLoader fallback and heading cleanup)
+- [x] Table of Contents sometimes includes full sections; this costs tokens (added `query`/`maxDepth`/`limit`/`offset` TOC filtering, `maxChars`/`offsetChunks` section pagination, preamble level alignment, and colon-label/tab sanitization).
 - [x] Add a Language field to Rulebooks and adapt Postgres to search for those specific languages in this book.
 
 ## Next (Phase 3 — Security & Authentication)
@@ -24,7 +24,7 @@
 - [ ] Add a Foundry VTT module for in-game use.
 
 ## Future Upgrades (Long-Term)
-- **Docling (`docling-serve` Docker sidecar):** Add an alternative `RulebookExtractor` implementation (`DoclingRulebookExtractor`), switchable via configuration property (e.g. `ruleslawyer.extractor=opendataloader|docling`), for complex multi-column RPG layouts, nested statblocks, and OCR/scanned PDFs.
+- [x] **Docling (`docling-serve` Docker/Podman sidecar):** Implemented `DoclingRulebookExtractor` + `DelegatingRulebookExtractor` (switchable via `ruleslawyer.pdf.extractor=opendataloader|docling` or per-request `?extractor=`), automatic fallback to OpenDataLoader, and optional `docling-serve` Compose profile (`--profile docling`) with idle model unload and GPU override notes.
 - **Cloud PDF-to-Markdown APIs (LlamaParse, Mistral OCR, etc.):** Optional `RulebookExtractor` implementation for offloading difficult layouts or scanned documents to managed APIs.
 - **In-place Markdown Editing & Re-indexing:** Allow editing and re-indexing stored rulebook Markdown files for existing rulebooks.
 - **Distinguish Rules, Lore, and Story books:** Add Resources for Lore background and specific Story information, like characters, backstories, locations, etc.
