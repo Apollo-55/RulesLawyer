@@ -12,6 +12,7 @@
 ## Problems (Phase 2.5)
 - [ ] In multi-column PDFs: left and right columns are nested within each other
 - [ ] Table of Contents sometimes includes full sections; this costs tokens.
+- [ ] Add a Language field to Rulebooks and adapt Postgres to search for those specific languages in this book. 
 
 ## Next (Phase 3 — Security & Authentication)
 - [ ] Add authentication & authorization (Spring Security — e.g., API keys / Bearer tokens or OAuth2) across all REST (`/api/rulebooks/**`) and MCP endpoints.
