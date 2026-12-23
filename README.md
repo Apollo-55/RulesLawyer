@@ -65,10 +65,8 @@ Instead of relying on an AI assistant's fuzzy memory of game rules, RulesLawyer 
    Uncomment the `docling-serve` section and `RULESLAWYER_PDF_EXTRACTOR: docling` variables in `compose.override.yaml`, then start with the `docling` profile:
 
    ```bash
-   podman compose --profile docling up -d
-   # or with Docker:
-   docker compose --profile docling up -d
-   ```
+  docker compose --profile docling up -d
+    ```
 
    - **Low-RAM idle unload:** `compose.yaml` sets `DOCLING_SERVE_IDLE_UNLOAD_SECONDS: "300"`, `DOCLING_SERVE_OPTIONS_CACHE_SIZE: "1"`, `DOCLING_SERVE_ENG_LOC_NUM_WORKERS: "1"`, `UVICORN_WORKERS: "1"`, and `mem_limit: 4096m`, unloading Docling models after 5 minutes of inactivity and caching weights in the `ruleslawyer_docling_cache` volume.
    - **Automatic fallback:** With `RULESLAWYER_PDF_DOCLING_FALLBACK_TO_OPEN_DATA_LOADER=true` (the default), RulesLawyer automatically falls back to embedded OpenDataLoader if `docling-serve` is unreachable, times out, or returns an error.
