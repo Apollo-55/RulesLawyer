@@ -25,7 +25,7 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-    mem_limit: 1024m
+    mem_limit: 1280m
     environment:
       POSTGRES_HOST: postgres
       POSTGRES_PORT: 5432
@@ -33,7 +33,7 @@ services:
       POSTGRES_USER: ruleslawyer
       POSTGRES_PASSWORD: ruleslawyer
       RULESLAWYER_EMBEDDING_PROVIDER: none
-      JAVA_TOOL_OPTIONS: -Xmx512m -XX:+UseG1GC -XX:+ExitOnOutOfMemoryError
+      JAVA_TOOL_OPTIONS: -Xmx768m -XX:+UseG1GC -XX:+ExitOnOutOfMemoryError
     ports:
       - "127.0.0.1:8080:8080"
     volumes:

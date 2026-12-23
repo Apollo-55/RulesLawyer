@@ -8,24 +8,39 @@ import io.github.apollo55.ruleslawyer.rulebook.dto.RuleSectionResponse;
 import io.github.apollo55.ruleslawyer.rulebook.dto.RulebookMarkdownResponse;
 import io.github.apollo55.ruleslawyer.rulebook.dto.RulebookSummary;
 import io.github.apollo55.ruleslawyer.rulebook.dto.RulebookTocResponse;
+import io.github.apollo55.ruleslawyer.rulebook.repository.RuleChunkRepository;
 import io.github.apollo55.ruleslawyer.rulebook.repository.RuleChunkSearchRepository;
+import io.github.apollo55.ruleslawyer.rulebook.repository.RulebookRepository;
+import io.github.apollo55.ruleslawyer.rulebook.repository.RulebookSectionRepository;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.PDPageContentStream;
 import org.apache.pdfbox.pdmodel.font.PDType1Font;
 import org.apache.pdfbox.pdmodel.font.Standard14Fonts;
 import org.junit.jupiter.api.Test;
+import org.springframework.ai.document.Document;
+import org.springframework.ai.embedding.EmbeddingModel;
+import org.springframework.ai.embedding.EmbeddingRequest;
+import org.springframework.ai.embedding.EmbeddingResponse;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.support.DefaultListableBeanFactory;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 @SpringBootTest
 @Transactional
@@ -39,6 +54,27 @@ class RulebookServiceIntegrationTest extends AbstractPostgresIntegrationTest {
 
     @Autowired
     private RuleChunkSearchRepository ruleChunkSearchRepository;
+
+    @Autowired
+    private RulebookRepository rulebookRepository;
+
+    @Autowired
+    private RuleChunkRepository ruleChunkRepository;
+
+    @Autowired
+    private RulebookSectionRepository rulebookSectionRepository;
+
+    @Autowired
+    private RulebookExtractor rulebookExtractor;
+
+    @Autowired
+    private MarkdownDocumentParser markdownDocumentParser;
+
+    @Autowired
+    private SearchProperties searchProperties;
+
+    @Autowired
+    private TransactionTemplate transactionTemplate;
 
     @Test
     void importsPdfWritesMarkdownSearchesReadsSectionAndChunkAndDeletesFile() throws IOException {
@@ -458,6 +494,141 @@ class RulebookServiceIntegrationTest extends AbstractPostgresIntegrationTest {
         assertThat(tinyLimit.nextOffsetChunks()).isEqualTo(1);
 
         rulebookService.deleteRulebook(imported.id());
+    }
+
+    @Test
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    void persistsRulebookWhenEmbeddingFailsOutsideTransactionAndAllowsReembedRecovery() {
+        AtomicBoolean transactionActiveDuringEmbedding = new AtomicBoolean(true);
+        RulebookService failingEmbeddingService = newRulebookServiceWithFailingEmbedding(transactionActiveDuringEmbedding);
+
+        Long createdId = null;
+        try {
+            String markdown = """
+                    # Combat
+
+                    ## Falling Hazard
+
+                    At the end of a fall, a creature takes 1d6 bludgeoning damage for every 10 feet it fell.
+                    """;
+
+            RuntimeException[] caught = new RuntimeException[1];
+            assertThatThrownBy(() -> failingEmbeddingService.importMarkdownRulebook(
+                    "Persist Split Book", "D&D 5e", markdown, "en"
+            ))
+                    .isInstanceOf(RuntimeException.class)
+                    .satisfies(ex -> {
+                        caught[0] = (RuntimeException) ex;
+                        assertThat(ex.getMessage())
+                                .matches("^Rulebook \\d+ saved without embeddings \\(retry via POST /api/rulebooks/\\d+/re-embed\\): .*");
+                    });
+
+            assertThat(transactionActiveDuringEmbedding).isFalse();
+
+            Matcher matcher = Pattern.compile("^Rulebook (\\d+) saved without embeddings").matcher(caught[0].getMessage());
+            assertThat(matcher.find()).isTrue();
+            createdId = Long.parseLong(matcher.group(1));
+            Long rulebookId = createdId;
+
+            // Phase 1 committed: rulebook, sections, chunks, and Markdown file remain durable with embeddingModel == null.
+            RulebookSummary persisted = rulebookService.listRulebooks("D&D 5e").stream()
+                    .filter(book -> book.id().equals(rulebookId))
+                    .findFirst()
+                    .orElseThrow();
+            assertThat(persisted.embeddingModel()).isNull();
+
+            RulebookMarkdownResponse storedMarkdown = rulebookService.getMarkdown(createdId);
+            Path storedPath = markdownStorageService.getMarkdownDir().resolve(storedMarkdown.fileName());
+            assertThat(Files.exists(storedPath)).isTrue();
+            assertThat(storedMarkdown.content()).isEqualTo(markdown);
+
+            RulebookTocResponse toc = rulebookService.getToc(createdId);
+            assertThat(toc.entries()).hasSize(2);
+
+            RuleSearchResponse keywordSearch = rulebookService.searchRules(
+                    createdId, "1d6 bludgeoning", 0, 5, SearchMode.KEYWORD
+            );
+            assertThat(keywordSearch.hits()).hasSize(1);
+            assertThat(keywordSearch.hits().getFirst().sectionTitle()).isEqualTo("Falling Hazard");
+
+            assertThat(rulebookService.searchRules(createdId, "Sturzschaden", 0, 5, SearchMode.SEMANTIC).hits())
+                    .isEmpty();
+
+            // Recovery via the real Spring-managed RulebookService succeeds and enables semantic search.
+            ReembedResult recovered = rulebookService.reembedRulebook(createdId);
+            assertThat(recovered.rulebookId()).isEqualTo(createdId);
+            assertThat(recovered.embeddingModel()).isEqualTo("test:deterministic-384");
+            int persistedChunkCount = ruleChunkRepository.findByRulebookIdOrderByChunkIndexAsc(createdId).size();
+            assertThat(persistedChunkCount).isPositive();
+            assertThat(recovered.chunksEmbedded()).isEqualTo(persistedChunkCount);
+
+            RuleSearchResponse semanticAfterReembed = rulebookService.searchRules(
+                    createdId, "Sturzschaden", 0, 5, SearchMode.SEMANTIC
+            );
+            assertThat(semanticAfterReembed.hits()).isNotEmpty();
+            assertThat(semanticAfterReembed.hits().getFirst().sectionTitle()).isEqualTo("Falling Hazard");
+
+            // A failing re-embed runs outside a transaction and must preserve existing vectors and embeddingModel.
+            transactionActiveDuringEmbedding.set(true);
+            assertThatThrownBy(() -> failingEmbeddingService.reembedRulebook(rulebookId))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("Simulated embedding failure");
+            assertThat(transactionActiveDuringEmbedding).isFalse();
+
+            RulebookSummary afterFailedReembed = rulebookService.listRulebooks("D&D 5e").stream()
+                    .filter(book -> book.id().equals(rulebookId))
+                    .findFirst()
+                    .orElseThrow();
+            assertThat(afterFailedReembed.embeddingModel()).isEqualTo("test:deterministic-384");
+            RuleSearchResponse semanticAfterFailedReembed = rulebookService.searchRules(
+                    createdId, "Sturzschaden", 0, 5, SearchMode.SEMANTIC
+            );
+            assertThat(semanticAfterFailedReembed.hits()).isNotEmpty();
+            assertThat(semanticAfterFailedReembed.hits().getFirst().sectionTitle()).isEqualTo("Falling Hazard");
+        } finally {
+            if (createdId != null) {
+                rulebookService.deleteRulebook(createdId);
+            }
+        }
+    }
+
+    private RulebookService newRulebookServiceWithFailingEmbedding(AtomicBoolean transactionActiveFlag) {
+        EmbeddingModel failingModel = new EmbeddingModel() {
+            @Override
+            public EmbeddingResponse call(EmbeddingRequest request) {
+                transactionActiveFlag.set(TransactionSynchronizationManager.isActualTransactionActive());
+                throw new IllegalStateException("Simulated embedding failure");
+            }
+
+            @Override
+            public float[] embed(Document document) {
+                transactionActiveFlag.set(TransactionSynchronizationManager.isActualTransactionActive());
+                throw new IllegalStateException("Simulated embedding failure");
+            }
+
+            @Override
+            public int dimensions() {
+                return 384;
+            }
+        };
+        DefaultListableBeanFactory beanFactory = new DefaultListableBeanFactory();
+        beanFactory.registerSingleton("failingEmbeddingModel", failingModel);
+        ChunkEmbeddingService failingEmbeddingService = new ChunkEmbeddingService(
+                beanFactory.getBeanProvider(EmbeddingModel.class),
+                new EmbeddingProperties()
+        );
+        return new RulebookService(
+                rulebookRepository,
+                ruleChunkRepository,
+                rulebookSectionRepository,
+                ruleChunkSearchRepository,
+                rulebookExtractor,
+                markdownDocumentParser,
+                markdownStorageService,
+                failingEmbeddingService,
+                searchProperties,
+                transactionTemplate
+        );
     }
 
     private byte[] createSamplePdf(List<String> pages) throws IOException {

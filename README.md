@@ -222,6 +222,8 @@ curl -X POST http://127.0.0.1:8080/api/rulebooks/re-embed
 curl -X POST http://127.0.0.1:8080/api/rulebooks/1/re-embed
 ```
 
+Imports use a **two-phase persist-before-embed** flow: the rulebook metadata, sections, chunks, and Markdown file are durably committed *before* embedding calls run (outside any database transaction). If embedding still fails after rate-limit retries are exhausted, the rulebook stays saved and searchable in `KEYWORD` mode (`embeddingModel: null`), and the error points to `POST /api/rulebooks/{id}/re-embed` to retry only the embedding step. Re-embedding also computes new vectors outside any database transaction before replacing old ones, so a failed re-embed leaves existing vectors intact.
+
 ---
 
 ## Technical Details
@@ -234,7 +236,7 @@ curl -X POST http://127.0.0.1:8080/api/rulebooks/1/re-embed
 | Database & Migrations | PostgreSQL 17 (`docker.io/pgvector/pgvector:pg17`), `pgvector` (HNSW `vector_cosine_ops`, `vector(384)`), `tsvector` + GIN, `pg_trgm`, Flyway |
 | PDF & Markdown | `opendataloader-pdf-core` 2.5.0, Apache PDFBox 3.0.3, optional `docling-serve` sidecar |
 | Embeddings | Spring AI Transformers ONNX, Google GenAI Embedding, OpenAI Embedding |
-| API & MCP | Spring WebMVC (`50MB` multipart limit), Spring AI MCP Server WebMVC (`STATELESS`), Spring Boot Actuator (`health`, `info`) |
+| API & MCP | Spring WebMVC (`200MB` default multipart limit), Spring AI MCP Server WebMVC (`STATELESS`), Spring Boot Actuator (`health`, `info`) |
 | Testing | JUnit 5, Testcontainers (`pgvector/pgvector:pg17`), MockMvc |
 
 ### Key Environment Variables
@@ -244,17 +246,22 @@ curl -X POST http://127.0.0.1:8080/api/rulebooks/1/re-embed
 | `POSTGRES_HOST` / `POSTGRES_PORT` / `POSTGRES_DB` | `localhost` / `5432` / `ruleslawyer` | PostgreSQL connection target |
 | `POSTGRES_USER` / `POSTGRES_PASSWORD` | `ruleslawyer` / `ruleslawyer` | PostgreSQL credentials |
 | `RULESLAWYER_MARKDOWN_DIR` | `./data/markdown` | Directory where stored `.md` files are written |
+| `RULESLAWYER_MAX_UPLOAD_SIZE` | `200MB` | Maximum multipart file/request upload size for PDF and Markdown uploads |
 | `RULESLAWYER_IMPORT_JOBS_MAX_CONCURRENCY` | `1` | Maximum concurrent background import jobs (`?async=true`) |
 | `RULESLAWYER_PDF_EXTRACTOR` | `opendataloader` | Default PDF extraction backend (`opendataloader` or `docling`) |
 | `RULESLAWYER_PDF_READING_ORDER` | `xycut` | OpenDataLoader reading order (`xycut` or `off`) |
 | `RULESLAWYER_PDF_USE_STRUCT_TREE` | `true` | Whether OpenDataLoader uses the PDF structure tree when present |
 | `RULESLAWYER_PDF_DOCLING_URL` | `http://localhost:5001` | Base URL of optional `docling-serve` sidecar |
 | `RULESLAWYER_PDF_DOCLING_FALLBACK_TO_OPEN_DATA_LOADER` | `true` | Fall back to OpenDataLoader when Docling-Serve fails |
-| `RULESLAWYER_PDF_DOCLING_TIMEOUT_SECONDS` | `1800` | Overall deadline (in seconds) for submitting and polling a Docling-Serve async task |
+| `RULESLAWYER_PDF_DOCLING_TIMEOUT_SECONDS` | `3600` | Overall deadline (in seconds) for submitting and polling a Docling-Serve async task |
 | `RULESLAWYER_PDF_DOCLING_DO_OCR` | `false` | Enable OCR inside Docling-Serve |
 | `RULESLAWYER_FTS_DEFAULT_LANGUAGE` | `english` | Default PostgreSQL FTS language for rulebooks uploaded without an explicit `language` |
 | `RULESLAWYER_EMBEDDING_PROVIDER` | `transformers` | `transformers`, `google-genai`, `openai`, or `none` |
 | `RULESLAWYER_EMBEDDING_BATCH_SIZE` | `64` | Chunks embedded per batch (use `8` to reduce local ONNX RAM spikes) |
+| `RULESLAWYER_EMBEDDING_MAX_RETRIES` | `6` | Maximum retries per batch on embedding API rate-limit errors (e.g., HTTP 429 / `RESOURCE_EXHAUSTED`) |
+| `RULESLAWYER_EMBEDDING_INITIAL_RETRY_DELAY_MS` | `2000` | Initial exponential backoff delay (ms) when no server `retryDelay` hint is present |
+| `RULESLAWYER_EMBEDDING_MAX_RETRY_DELAY_MS` | `60000` | Maximum retry delay cap (ms) for both parsed `retryDelay` hints and exponential backoff |
+| `RULESLAWYER_EMBEDDING_BATCH_DELAY_MS` | `0` | Optional fixed pause (ms) between consecutive embedding batches to stay under API rate limits |
 | `RULESLAWYER_TRANSFORMER_MODEL_URI` | `Xenova/multilingual-e5-small` (`model.onnx`) | ONNX model URI (can point to `model_quantized.onnx` or a local file) |
 | `RULESLAWYER_TRANSFORMER_CACHE_DIR` | `./data/model-cache` | Local cache directory for downloaded ONNX model/tokenizer |
 | `GEMINI_API_KEY` / `RULESLAWYER_GEMINI_MODEL` | `disabled` / `gemini-embedding-001` | Google GenAI key and model (384 dims) |

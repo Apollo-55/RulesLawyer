@@ -43,7 +43,7 @@ public class PdfExtractorProperties {
     private String doclingUrl = "http://localhost:5001";
 
     /** Overall deadline in seconds for submitting and polling a Docling-Serve async conversion task. */
-    private int doclingTimeoutSeconds = 1800;
+    private int doclingTimeoutSeconds = 3600;
 
     /** Whether Docling extraction failures should automatically fall back to OpenDataLoader. */
     private boolean doclingFallbackToOpenDataLoader = true;

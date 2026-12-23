@@ -1,5 +1,7 @@
 package io.github.apollo55.ruleslawyer.rulebook.service;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.ai.embedding.Embedding;
 import org.springframework.ai.embedding.EmbeddingModel;
 import org.springframework.ai.embedding.EmbeddingOptions;
@@ -12,8 +14,12 @@ import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Generates vector embeddings for search queries and rulebook chunks using Spring AI's
@@ -28,15 +34,45 @@ import java.util.Locale;
 @Service
 public class ChunkEmbeddingService {
 
+    private static final Logger log = LoggerFactory.getLogger(ChunkEmbeddingService.class);
+
     private static final String DEFAULT_TRANSFORMERS_MODEL = "multilingual-e5-small";
     private static final String DEFAULT_GOOGLE_GENAI_MODEL = "gemini-embedding-001";
     private static final String DEFAULT_OPENAI_MODEL = "text-embedding-3-small";
     private static final String E5_QUERY_PREFIX = "query: ";
     private static final String E5_DOCUMENT_PREFIX = "passage: ";
+    private static final long MIN_RETRY_HINT_DELAY_MS = 500L;
+    private static final long RETRY_HINT_BUFFER_MS = 1000L;
+    private static final List<String> RATE_LIMIT_MARKERS = List.of(
+            "429",
+            "resource_exhausted",
+            "too many requests",
+            "rate limit",
+            "rate_limit",
+            "quota exceeded"
+    );
+    private static final Pattern RETRY_DELAY_JSON_PATTERN = Pattern.compile(
+            "\"retryDelay\"\\s*:\\s*\"?(\\d+(?:\\.\\d+)?)s\"?",
+            Pattern.CASE_INSENSITIVE
+    );
+    private static final Pattern RETRY_IN_PATTERN = Pattern.compile(
+            "retry in\\s+(\\d+(?:\\.\\d+)?)\\s*s",
+            Pattern.CASE_INSENSITIVE
+    );
 
     private final ObjectProvider<EmbeddingModel> embeddingModelProvider;
     private final EmbeddingProperties properties;
     private final Environment environment;
+    private final Sleeper sleeper;
+
+    /**
+     * Abstraction over thread sleeping so unit tests can verify retry and batch throttling delays
+     * without waiting in real time.
+     */
+    @FunctionalInterface
+    interface Sleeper {
+        void sleep(long millis) throws InterruptedException;
+    }
 
     /**
      * Payload describing a single rulebook chunk to embed.
@@ -75,9 +111,22 @@ public class ChunkEmbeddingService {
             EmbeddingProperties properties,
             Environment environment
     ) {
+        this(embeddingModelProvider, properties, environment, Thread::sleep);
+    }
+
+    /**
+     * Package-private constructor allowing tests to supply a custom {@link Sleeper}.
+     */
+    ChunkEmbeddingService(
+            ObjectProvider<EmbeddingModel> embeddingModelProvider,
+            EmbeddingProperties properties,
+            Environment environment,
+            Sleeper sleeper
+    ) {
         this.embeddingModelProvider = embeddingModelProvider;
         this.properties = properties;
         this.environment = environment;
+        this.sleeper = sleeper != null ? sleeper : Thread::sleep;
     }
 
     /**
@@ -181,12 +230,18 @@ public class ChunkEmbeddingService {
 
         List<float[]> allVectors = new ArrayList<>(texts.size());
         EmbeddingOptions options = EmbeddingOptions.builder().build();
+        int totalBatches = texts.isEmpty() ? 0 : (texts.size() - 1) / batchSize + 1;
+        int batchNumber = 0;
 
         for (int start = 0; start < texts.size(); start += batchSize) {
+            batchNumber++;
+            if (start > 0 && properties.getBatchDelayMs() > 0) {
+                sleep(properties.getBatchDelayMs());
+            }
             int end = Math.min(start + batchSize, texts.size());
             List<String> batch = texts.subList(start, end);
 
-            EmbeddingResponse response = model.call(new EmbeddingRequest(batch, options));
+            EmbeddingResponse response = callBatchWithRetry(model, batch, options, batchNumber, totalBatches, start, end);
             if (response == null || response.getResults() == null) {
                 throw new IllegalStateException("EmbeddingModel returned null response");
             }
@@ -236,6 +291,131 @@ public class ChunkEmbeddingService {
         }
 
         return allVectors;
+    }
+
+    private EmbeddingResponse callBatchWithRetry(
+            EmbeddingModel model,
+            List<String> batch,
+            EmbeddingOptions options,
+            int batchNumber,
+            int totalBatches,
+            int start,
+            int end
+    ) {
+        int maxRetries = Math.max(0, properties.getMaxRetries());
+        for (int attempt = 0; ; attempt++) {
+            try {
+                return model.call(new EmbeddingRequest(batch, options));
+            } catch (RuntimeException ex) {
+                if (!isRateLimitError(ex) || attempt >= maxRetries) {
+                    throw ex;
+                }
+                long delayMs = resolveRetryDelayMs(ex, attempt);
+                log.warn(
+                        "Embedding rate limit hit on batch {}/{} (items {}-{}), attempt {}/{}; retrying in {} ms: {}",
+                        batchNumber,
+                        totalBatches,
+                        start,
+                        end - 1,
+                        attempt + 1,
+                        maxRetries,
+                        delayMs,
+                        ex.getMessage()
+                );
+                sleep(delayMs);
+            }
+        }
+    }
+
+    private boolean isRateLimitError(Throwable error) {
+        Set<Throwable> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+        Throwable current = error;
+        while (current != null && visited.add(current)) {
+            String className = current.getClass().getName().toLowerCase(Locale.ROOT);
+            String message = current.getMessage() != null ? current.getMessage().toLowerCase(Locale.ROOT) : "";
+            for (String marker : RATE_LIMIT_MARKERS) {
+                if (className.contains(marker) || message.contains(marker)) {
+                    return true;
+                }
+            }
+            current = current.getCause();
+        }
+        return false;
+    }
+
+    private long resolveRetryDelayMs(Throwable error, int attempt) {
+        Long hintedSecondsMs = parseRetryDelayHintMs(error);
+        if (hintedSecondsMs != null) {
+            return hintedSecondsMs;
+        }
+        return computeExponentialBackoffMs(attempt);
+    }
+
+    private Long parseRetryDelayHintMs(Throwable error) {
+        double maxSeconds = -1.0;
+        Set<Throwable> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+        Throwable current = error;
+        while (current != null && visited.add(current)) {
+            String message = current.getMessage();
+            if (message != null && !message.isBlank()) {
+                maxSeconds = Math.max(maxSeconds, extractMaxSeconds(RETRY_DELAY_JSON_PATTERN, message));
+                maxSeconds = Math.max(maxSeconds, extractMaxSeconds(RETRY_IN_PATTERN, message));
+            }
+            current = current.getCause();
+        }
+        if (maxSeconds < 0.0) {
+            return null;
+        }
+        long maxDelay = Math.max(MIN_RETRY_HINT_DELAY_MS, properties.getMaxRetryDelayMs());
+        double delayMs = Math.ceil(maxSeconds) * 1000.0 + RETRY_HINT_BUFFER_MS;
+        if (!Double.isFinite(delayMs) || delayMs >= maxDelay) {
+            return maxDelay;
+        }
+        return Math.max(MIN_RETRY_HINT_DELAY_MS, (long) delayMs);
+    }
+
+    private double extractMaxSeconds(Pattern pattern, String message) {
+        double max = -1.0;
+        Matcher matcher = pattern.matcher(message);
+        while (matcher.find()) {
+            try {
+                double parsed = Double.parseDouble(matcher.group(1));
+                if (Double.isFinite(parsed) && parsed >= 0.0) {
+                    max = Math.max(max, parsed);
+                }
+            } catch (NumberFormatException ignored) {
+                // Ignore unparseable numbers and continue checking remaining matches.
+            }
+        }
+        return max;
+    }
+
+    private long computeExponentialBackoffMs(int attempt) {
+        long maxDelay = Math.max(0L, properties.getMaxRetryDelayMs());
+        long initialDelay = Math.max(0L, properties.getInitialRetryDelayMs());
+        if (maxDelay == 0L || initialDelay == 0L) {
+            return 0L;
+        }
+        if (attempt >= 62) {
+            return maxDelay;
+        }
+        long multiplier = 1L << attempt;
+        if (initialDelay > maxDelay / multiplier) {
+            return maxDelay;
+        }
+        return initialDelay * multiplier;
+    }
+
+    private void sleep(long millis) {
+        if (millis <= 0L) {
+            return;
+        }
+        try {
+            sleeper.sleep(millis);
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Interrupted while waiting between embedding requests", ex);
+        }
     }
 
     private float[] validateVector(float[] vector, int expectedDimensions) {

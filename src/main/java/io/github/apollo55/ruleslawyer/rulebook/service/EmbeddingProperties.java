@@ -33,6 +33,29 @@ public class EmbeddingProperties {
      */
     private String documentPrefix;
 
+    /**
+     * Maximum number of retry attempts per batch when the embedding provider returns a rate-limit error
+     * (defaults to {@code 6}).
+     */
+    private int maxRetries = 6;
+
+    /**
+     * Initial exponential backoff delay in milliseconds when a rate-limit error does not specify a retry
+     * delay hint (defaults to {@code 2000}).
+     */
+    private long initialRetryDelayMs = 2000L;
+
+    /**
+     * Upper bound in milliseconds for any retry backoff or parsed provider retry delay (defaults to {@code 60000}).
+     */
+    private long maxRetryDelayMs = 60_000L;
+
+    /**
+     * Optional delay in milliseconds inserted between consecutive embedding batches to smooth request rate
+     * (defaults to {@code 0}).
+     */
+    private long batchDelayMs = 0L;
+
     public int getDimensions() {
         return dimensions;
     }
@@ -63,5 +86,37 @@ public class EmbeddingProperties {
 
     public void setDocumentPrefix(String documentPrefix) {
         this.documentPrefix = documentPrefix;
+    }
+
+    public int getMaxRetries() {
+        return maxRetries;
+    }
+
+    public void setMaxRetries(int maxRetries) {
+        this.maxRetries = maxRetries;
+    }
+
+    public long getInitialRetryDelayMs() {
+        return initialRetryDelayMs;
+    }
+
+    public void setInitialRetryDelayMs(long initialRetryDelayMs) {
+        this.initialRetryDelayMs = initialRetryDelayMs;
+    }
+
+    public long getMaxRetryDelayMs() {
+        return maxRetryDelayMs;
+    }
+
+    public void setMaxRetryDelayMs(long maxRetryDelayMs) {
+        this.maxRetryDelayMs = maxRetryDelayMs;
+    }
+
+    public long getBatchDelayMs() {
+        return batchDelayMs;
+    }
+
+    public void setBatchDelayMs(long batchDelayMs) {
+        this.batchDelayMs = batchDelayMs;
     }
 }

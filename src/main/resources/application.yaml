@@ -16,8 +16,8 @@ spring:
     enabled: true
   servlet:
     multipart:
-      max-file-size: 200B
-      max-request-size: 200MB
+      max-file-size: ${RULESLAWYER_MAX_UPLOAD_SIZE:200MB}
+      max-request-size: ${RULESLAWYER_MAX_UPLOAD_SIZE:200MB}
   ai:
     mcp:
       server:
@@ -80,7 +80,7 @@ ruleslawyer:
     include-header-footer: ${RULESLAWYER_PDF_INCLUDE_HEADER_FOOTER:false}
     threads: ${RULESLAWYER_PDF_THREADS:1}
     docling-url: ${RULESLAWYER_PDF_DOCLING_URL:http://localhost:5001}
-    docling-timeout-seconds: ${RULESLAWYER_PDF_DOCLING_TIMEOUT_SECONDS:1800}
+    docling-timeout-seconds: ${RULESLAWYER_PDF_DOCLING_TIMEOUT_SECONDS:3600}
     docling-fallback-to-open-data-loader: ${RULESLAWYER_PDF_DOCLING_FALLBACK_TO_OPEN_DATA_LOADER:true}
     docling-do-ocr: ${RULESLAWYER_PDF_DOCLING_DO_OCR:false}
     docling-page-break-placeholder: ${RULESLAWYER_PDF_DOCLING_PAGE_BREAK_PLACEHOLDER:<!-- ruleslawyer-page-break -->}
@@ -89,6 +89,10 @@ ruleslawyer:
   embedding:
     dimensions: 384
     batch-size: ${RULESLAWYER_EMBEDDING_BATCH_SIZE:64}
+    max-retries: ${RULESLAWYER_EMBEDDING_MAX_RETRIES:6}
+    initial-retry-delay-ms: ${RULESLAWYER_EMBEDDING_INITIAL_RETRY_DELAY_MS:2000}
+    max-retry-delay-ms: ${RULESLAWYER_EMBEDDING_MAX_RETRY_DELAY_MS:60000}
+    batch-delay-ms: ${RULESLAWYER_EMBEDDING_BATCH_DELAY_MS:0}
   search:
     rrf-k: 60
     fts-weight: 1.0

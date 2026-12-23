@@ -242,6 +242,258 @@ class ChunkEmbeddingServiceTest {
         assertThat(service.embedChunks(List.of())).isEmpty();
     }
 
+    @Test
+    void retriesGeminiRateLimitWithParsedRetryDelayHintAndBuffer() {
+        AtomicInteger calls = new AtomicInteger();
+        List<Long> sleeps = new ArrayList<>();
+        EmbeddingModel flakyModel = new EmbeddingModel() {
+            @Override
+            public EmbeddingResponse call(EmbeddingRequest request) {
+                int attempt = calls.incrementAndGet();
+                if (attempt == 1) {
+                    throw new RuntimeException(
+                            "429 RESOURCE_EXHAUSTED: Embed content requests per minute limit exceeded on Tier 1. "
+                                    + "{\"retryDelay\": \"6s\"}"
+                    );
+                }
+                if (attempt == 2) {
+                    throw new RuntimeException(
+                            "Wrapper failure",
+                            new IllegalStateException(
+                                    "RESOURCE_EXHAUSTED: Quota exceeded. {\"retryDelay\":\"6s\"}. Please retry in 6.117447304s."
+                            )
+                    );
+                }
+                return constantResponse(request.getInstructions().size(), 384);
+            }
+
+            @Override
+            public float[] embed(Document document) {
+                return new float[384];
+            }
+        };
+
+        EmbeddingProperties props = new EmbeddingProperties();
+        ChunkEmbeddingService service = new ChunkEmbeddingService(
+                providerOf(flakyModel),
+                props,
+                new MockEnvironment(),
+                sleeps::add
+        );
+
+        List<float[]> result = service.embedChunks(List.of(new ChunkEmbeddingInput(1L, "Rules", "Text")));
+
+        assertThat(result).hasSize(1);
+        assertThat(calls.get()).isEqualTo(3);
+        assertThat(sleeps).containsExactly(7000L, 8000L);
+    }
+
+    @Test
+    void retriesRateLimitWithoutHintUsingExponentialBackoffCappedAtMaxDelay() {
+        AtomicInteger calls = new AtomicInteger();
+        List<Long> sleeps = new ArrayList<>();
+        EmbeddingModel rateLimitedModel = new EmbeddingModel() {
+            @Override
+            public EmbeddingResponse call(EmbeddingRequest request) {
+                if (calls.incrementAndGet() <= 4) {
+                    throw new RuntimeException("Too Many Requests: rate limit hit");
+                }
+                return constantResponse(request.getInstructions().size(), 384);
+            }
+
+            @Override
+            public float[] embed(Document document) {
+                return new float[384];
+            }
+        };
+
+        EmbeddingProperties props = new EmbeddingProperties();
+        props.setMaxRetries(5);
+        props.setInitialRetryDelayMs(2000L);
+        props.setMaxRetryDelayMs(5000L);
+
+        ChunkEmbeddingService service = new ChunkEmbeddingService(
+                providerOf(rateLimitedModel),
+                props,
+                new MockEnvironment(),
+                sleeps::add
+        );
+
+        float[] vec = service.embedQuery("initiative");
+
+        assertThat(vec).hasSize(384);
+        assertThat(calls.get()).isEqualTo(5);
+        assertThat(sleeps).containsExactly(2000L, 4000L, 5000L, 5000L);
+    }
+
+    @Test
+    void rethrowsOriginalExceptionWhenMaxRetriesExhausted() {
+        AtomicInteger calls = new AtomicInteger();
+        List<Long> sleeps = new ArrayList<>();
+        RuntimeException original = new RuntimeException("HTTP 429 rate_limit exceeded");
+
+        EmbeddingModel alwaysLimitedModel = new EmbeddingModel() {
+            @Override
+            public EmbeddingResponse call(EmbeddingRequest request) {
+                calls.incrementAndGet();
+                throw original;
+            }
+
+            @Override
+            public float[] embed(Document document) {
+                return new float[384];
+            }
+        };
+
+        EmbeddingProperties props = new EmbeddingProperties();
+        props.setMaxRetries(2);
+        props.setInitialRetryDelayMs(1000L);
+        props.setMaxRetryDelayMs(10_000L);
+
+        ChunkEmbeddingService service = new ChunkEmbeddingService(
+                providerOf(alwaysLimitedModel),
+                props,
+                new MockEnvironment(),
+                sleeps::add
+        );
+
+        assertThatThrownBy(() -> service.embedQuery("grapple"))
+                .isSameAs(original);
+        assertThat(calls.get()).isEqualTo(3);
+        assertThat(sleeps).containsExactly(1000L, 2000L);
+    }
+
+    @Test
+    void failsImmediatelyWithoutRetryOnNonRateLimitErrors() {
+        AtomicInteger calls = new AtomicInteger();
+        List<Long> sleeps = new ArrayList<>();
+        IllegalStateException failure = new IllegalStateException("Invalid API key");
+
+        EmbeddingModel failingModel = new EmbeddingModel() {
+            @Override
+            public EmbeddingResponse call(EmbeddingRequest request) {
+                calls.incrementAndGet();
+                throw failure;
+            }
+
+            @Override
+            public float[] embed(Document document) {
+                return new float[384];
+            }
+        };
+
+        ChunkEmbeddingService service = new ChunkEmbeddingService(
+                providerOf(failingModel),
+                new EmbeddingProperties(),
+                new MockEnvironment(),
+                sleeps::add
+        );
+
+        assertThatThrownBy(() -> service.embedQuery("spells"))
+                .isSameAs(failure);
+        assertThat(calls.get()).isEqualTo(1);
+        assertThat(sleeps).isEmpty();
+    }
+
+    @Test
+    void sleepsBetweenBatchesWhenBatchDelayIsConfigured() {
+        List<List<String>> recordedBatches = new ArrayList<>();
+        List<Long> sleeps = new ArrayList<>();
+
+        EmbeddingProperties props = new EmbeddingProperties();
+        props.setBatchSize(2);
+        props.setBatchDelayMs(250L);
+
+        ChunkEmbeddingService service = new ChunkEmbeddingService(
+                providerOf(recordingModel(384, recordedBatches)),
+                props,
+                new MockEnvironment(),
+                sleeps::add
+        );
+
+        List<float[]> result = service.embedChunks(List.of(
+                new ChunkEmbeddingInput(1L, "S1", "one"),
+                new ChunkEmbeddingInput(2L, "S2", "two"),
+                new ChunkEmbeddingInput(3L, "S3", "three"),
+                new ChunkEmbeddingInput(4L, "S4", "four"),
+                new ChunkEmbeddingInput(5L, "S5", "five")
+        ));
+
+        assertThat(result).hasSize(5);
+        assertThat(recordedBatches).hasSize(3);
+        assertThat(sleeps).containsExactly(250L, 250L);
+    }
+
+    @Test
+    void clampsParsedRetryDelayAndRestoresInterruptStatus() {
+        List<Long> sleeps = new ArrayList<>();
+        AtomicInteger calls = new AtomicInteger();
+        EmbeddingModel highHintModel = new EmbeddingModel() {
+            @Override
+            public EmbeddingResponse call(EmbeddingRequest request) {
+                if (calls.incrementAndGet() == 1) {
+                    throw new RuntimeException("429 RESOURCE_EXHAUSTED: Please retry in 120s.");
+                }
+                return constantResponse(request.getInstructions().size(), 384);
+            }
+
+            @Override
+            public float[] embed(Document document) {
+                return new float[384];
+            }
+        };
+
+        EmbeddingProperties props = new EmbeddingProperties();
+        props.setMaxRetryDelayMs(10_000L);
+        ChunkEmbeddingService clampedService = new ChunkEmbeddingService(
+                providerOf(highHintModel),
+                props,
+                new MockEnvironment(),
+                sleeps::add
+        );
+        clampedService.embedQuery("stealth");
+        assertThat(sleeps).containsExactly(10_000L);
+
+        EmbeddingModel always429 = new EmbeddingModel() {
+            @Override
+            public EmbeddingResponse call(EmbeddingRequest request) {
+                throw new RuntimeException("429 Too Many Requests");
+            }
+
+            @Override
+            public float[] embed(Document document) {
+                return new float[384];
+            }
+        };
+        ChunkEmbeddingService interruptingService = new ChunkEmbeddingService(
+                providerOf(always429),
+                new EmbeddingProperties(),
+                new MockEnvironment(),
+                millis -> {
+                    throw new InterruptedException("stop");
+                }
+        );
+
+        try {
+            assertThatThrownBy(() -> interruptingService.embedQuery("stealth"))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("Interrupted");
+            assertThat(Thread.currentThread().isInterrupted()).isTrue();
+        } finally {
+            Thread.interrupted();
+        }
+    }
+
+    private EmbeddingResponse constantResponse(int count, int dims) {
+        List<Embedding> embeddings = new ArrayList<>(count);
+        for (int i = 0; i < count; i++) {
+            float[] vec = new float[dims];
+            vec[0] = 1.0f;
+            embeddings.add(new Embedding(vec, i));
+        }
+        return new EmbeddingResponse(embeddings);
+    }
+
     private ObjectProvider<EmbeddingModel> providerOf(EmbeddingModel model) {
         StaticListableBeanFactory beanFactory = new StaticListableBeanFactory();
         beanFactory.addBean("embeddingModel", model);

@@ -17,14 +17,17 @@ import io.github.apollo55.ruleslawyer.rulebook.repository.RuleChunkRepository;
 import io.github.apollo55.ruleslawyer.rulebook.repository.RuleChunkSearchRepository;
 import io.github.apollo55.ruleslawyer.rulebook.repository.RulebookRepository;
 import io.github.apollo55.ruleslawyer.rulebook.repository.RulebookSectionRepository;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.function.Consumer;
-import java.util.stream.Collectors;
 
 /**
  * Application service coordinating rulebook ingestion, Markdown storage, hierarchical section
@@ -32,6 +35,8 @@ import java.util.stream.Collectors;
  */
 @Service
 public class RulebookService {
+
+    private static final Logger log = LoggerFactory.getLogger(RulebookService.class);
 
     private static final int DEFAULT_PAGE_SIZE = 10;
     private static final int MAX_PAGE_SIZE = 25;
@@ -50,6 +55,7 @@ public class RulebookService {
     private final MarkdownStorageService markdownStorageService;
     private final ChunkEmbeddingService chunkEmbeddingService;
     private final SearchProperties searchProperties;
+    private final TransactionTemplate transactionTemplate;
 
     /**
      * Constructs a {@code RulebookService} with its required repositories and processing services.
@@ -63,6 +69,7 @@ public class RulebookService {
      * @param markdownStorageService    filesystem storage service for raw Markdown snapshots
      * @param chunkEmbeddingService     embedding generator for chunk indexing and query vectors
      * @param searchProperties          search configuration including the default FTS language
+     * @param transactionTemplate       programmatic transaction template for short commit phases
      */
     public RulebookService(
             RulebookRepository rulebookRepository,
@@ -73,7 +80,8 @@ public class RulebookService {
             MarkdownDocumentParser markdownDocumentParser,
             MarkdownStorageService markdownStorageService,
             ChunkEmbeddingService chunkEmbeddingService,
-            SearchProperties searchProperties
+            SearchProperties searchProperties,
+            TransactionTemplate transactionTemplate
     ) {
         this.rulebookRepository = rulebookRepository;
         this.ruleChunkRepository = ruleChunkRepository;
@@ -84,6 +92,7 @@ public class RulebookService {
         this.markdownStorageService = markdownStorageService;
         this.chunkEmbeddingService = chunkEmbeddingService;
         this.searchProperties = searchProperties;
+        this.transactionTemplate = transactionTemplate;
     }
 
     /**
@@ -91,7 +100,6 @@ public class RulebookService {
      *
      * @see #importRulebook(String, String, byte[], String)
      */
-    @Transactional
     public RulebookSummary importRulebook(String title, String gameSystem, byte[] pdfBytes) {
         return importRulebook(title, gameSystem, pdfBytes, null, null);
     }
@@ -99,6 +107,10 @@ public class RulebookService {
     /**
      * Extracts Markdown from a PDF upload, parses sections and chunks, persists the rulebook,
      * writes the Markdown file to disk, and generates chunk embeddings if an embedding model is active.
+     *
+     * <p>Extraction, parsing, and embedding API calls run outside database transactions. Once the
+     * rulebook, sections, chunks, and Markdown file are durably committed in Phase 1, a Phase 2
+     * embedding failure preserves the stored rulebook and reports how to retry via re-embedding.
      *
      * @param title      display title of the rulebook; must not be blank
      * @param gameSystem tabletop system name (e.g. {@code "D&D 5e"}); must not be blank
@@ -108,7 +120,6 @@ public class RulebookService {
      * @throws IllegalArgumentException if any required argument is blank/empty or {@code language} is unsupported
      * @throws InvalidPdfException      if PDF validation or Markdown extraction fails
      */
-    @Transactional
     public RulebookSummary importRulebook(String title, String gameSystem, byte[] pdfBytes, String language) {
         return importRulebook(title, gameSystem, pdfBytes, language, null);
     }
@@ -117,6 +128,10 @@ public class RulebookService {
      * Extracts Markdown from a PDF upload, parses sections and chunks, persists the rulebook,
      * writes the Markdown file to disk, and generates chunk embeddings if an embedding model is active,
      * emitting lifecycle stage transitions to {@code progressCallback} when provided.
+     *
+     * <p>Extraction, parsing, and embedding API calls run outside database transactions. Once the
+     * rulebook, sections, chunks, and Markdown file are durably committed in Phase 1, a Phase 2
+     * embedding failure preserves the stored rulebook and reports how to retry via re-embedding.
      *
      * @param title            display title of the rulebook; must not be blank
      * @param gameSystem       tabletop system name (e.g. {@code "D&D 5e"}); must not be blank
@@ -128,7 +143,6 @@ public class RulebookService {
      * @throws IllegalArgumentException if any required argument is blank/empty or {@code language} is unsupported
      * @throws InvalidPdfException      if PDF validation or Markdown extraction fails
      */
-    @Transactional
     public RulebookSummary importRulebook(
             String title,
             String gameSystem,
@@ -152,6 +166,10 @@ public class RulebookService {
      * and generates chunk embeddings if an embedding model is active, emitting lifecycle stage
      * transitions to {@code progressCallback} when provided.
      *
+     * <p>Extraction, parsing, and embedding API calls run outside database transactions. Once the
+     * rulebook, sections, chunks, and Markdown file are durably committed in Phase 1, a Phase 2
+     * embedding failure preserves the stored rulebook and reports how to retry via re-embedding.
+     *
      * @param title            display title of the rulebook; must not be blank
      * @param gameSystem       tabletop system name (e.g. {@code "D&D 5e"}); must not be blank
      * @param pdfBytes         raw PDF document bytes; must not be {@code null} or empty
@@ -164,7 +182,6 @@ public class RulebookService {
      *                                  or any extraction option is invalid
      * @throws InvalidPdfException      if PDF validation or Markdown extraction fails
      */
-    @Transactional
     public RulebookSummary importRulebook(
             String title,
             String gameSystem,
@@ -205,7 +222,6 @@ public class RulebookService {
      *
      * @see #importMarkdownRulebook(String, String, String, String)
      */
-    @Transactional
     public RulebookSummary importMarkdownRulebook(String title, String gameSystem, String markdown) {
         return importMarkdownRulebook(title, gameSystem, markdown, null, null);
     }
@@ -213,6 +229,10 @@ public class RulebookService {
     /**
      * Parses and imports pre-extracted Markdown text as a rulebook, deriving the page count from
      * embedded page markers when present.
+     *
+     * <p>Parsing and embedding API calls run outside database transactions. Once the rulebook,
+     * sections, chunks, and Markdown file are durably committed in Phase 1, a Phase 2 embedding
+     * failure preserves the stored rulebook and reports how to retry via re-embedding.
      *
      * @param title      display title of the rulebook; must not be blank
      * @param gameSystem tabletop system name; must not be blank
@@ -222,7 +242,6 @@ public class RulebookService {
      * @throws IllegalArgumentException if any required argument is blank, {@code markdown} contains binary NUL bytes,
      *                                  or {@code language} is unsupported
      */
-    @Transactional
     public RulebookSummary importMarkdownRulebook(String title, String gameSystem, String markdown, String language) {
         return importMarkdownRulebook(title, gameSystem, markdown, language, null);
     }
@@ -231,6 +250,10 @@ public class RulebookService {
      * Parses and imports pre-extracted Markdown text as a rulebook, deriving the page count from
      * embedded page markers when present and emitting lifecycle stage transitions to
      * {@code progressCallback} when provided.
+     *
+     * <p>Parsing and embedding API calls run outside database transactions. Once the rulebook,
+     * sections, chunks, and Markdown file are durably committed in Phase 1, a Phase 2 embedding
+     * failure preserves the stored rulebook and reports how to retry via re-embedding.
      *
      * @param title            display title of the rulebook; must not be blank
      * @param gameSystem       tabletop system name; must not be blank
@@ -242,7 +265,6 @@ public class RulebookService {
      * @throws IllegalArgumentException if any required argument is blank, {@code markdown} contains binary NUL bytes,
      *                                  or {@code language} is unsupported
      */
-    @Transactional
     public RulebookSummary importMarkdownRulebook(
             String title,
             String gameSystem,
@@ -279,8 +301,16 @@ public class RulebookService {
     }
 
     /**
-     * Persists the rulebook hierarchy, stores its Markdown snapshot on disk with compensating
-     * cleanup on failure, and populates chunk embeddings when enabled.
+     * Persists a rulebook using two distinct phases so long-running embedding calls neither hold a
+     * database connection open nor roll back already-extracted rulebook content on failure:
+     * <ol>
+     *   <li>Phase 1 (short transaction): saves the {@link Rulebook} ({@code embeddingModel=null}),
+     *       sections, Markdown snapshot on disk (with compensating deletion only for Phase 1 errors),
+     *       and chunks, then commits.</li>
+     *   <li>Phase 2 (when embeddings are enabled): computes vectors outside any transaction, then
+     *       persists vectors and {@code embeddingModel} in a second short transaction. On failure,
+     *       Phase 1 data and the Markdown file remain intact and an actionable error is thrown.</li>
+     * </ol>
      */
     private RulebookSummary persistMarkdownRulebook(
             String normalizedTitle,
@@ -292,79 +322,119 @@ public class RulebookService {
             Consumer<ImportJobStatus> progressCallback
     ) {
         String ftsLanguageConfig = resolvedLanguage.postgresConfig();
-        Rulebook rulebook = new Rulebook(normalizedTitle, normalizedSystem, pageCount, ftsLanguageConfig);
+        PersistedRulebook persisted = Objects.requireNonNull(
+                transactionTemplate.execute(status -> {
+                    Rulebook rulebook = new Rulebook(normalizedTitle, normalizedSystem, pageCount, ftsLanguageConfig);
 
-        List<SectionMapping> mappings = new ArrayList<>(parsed.sections().size());
-        for (MarkdownDocumentParser.ParsedSection parsedSection : parsed.sections()) {
-            RulebookSection section = new RulebookSection(
-                    parsedSection.sectionIndex(),
-                    parsedSection.level(),
-                    parsedSection.title(),
-                    parsedSection.sectionPath(),
-                    parsedSection.startPage(),
-                    parsedSection.endPage()
-            );
-            rulebook.addSection(section);
-            mappings.add(new SectionMapping(section, parsedSection));
+                    List<SectionMapping> mappings = new ArrayList<>(parsed.sections().size());
+                    for (MarkdownDocumentParser.ParsedSection parsedSection : parsed.sections()) {
+                        RulebookSection section = new RulebookSection(
+                                parsedSection.sectionIndex(),
+                                parsedSection.level(),
+                                parsedSection.title(),
+                                parsedSection.sectionPath(),
+                                parsedSection.startPage(),
+                                parsedSection.endPage()
+                        );
+                        rulebook.addSection(section);
+                        mappings.add(new SectionMapping(section, parsedSection));
+                    }
+
+                    // Flush early to obtain generated Rulebook and RulebookSection IDs for the filename and chunk FKs.
+                    Rulebook saved = rulebookRepository.saveAndFlush(rulebook);
+
+                    String markdownFile = markdownStorageService.save(saved.getId(), saved.getTitle(), markdown);
+                    try {
+                        saved.setMarkdownFile(markdownFile);
+
+                        for (SectionMapping mapping : mappings) {
+                            RulebookSection persistedSection = mapping.entity();
+                            MarkdownDocumentParser.ParsedSection parsedSection = mapping.parsed();
+                            for (MarkdownDocumentParser.ParsedChunk parsedChunk : parsedSection.chunks()) {
+                                saved.addChunk(new RuleChunk(
+                                        parsedChunk.pageNumber(),
+                                        parsedChunk.chunkIndex(),
+                                        persistedSection,
+                                        persistedSection.getTitle(),
+                                        persistedSection.getSectionPath(),
+                                        parsedChunk.content(),
+                                        ftsLanguageConfig
+                                ));
+                            }
+                        }
+
+                        // Flush chunks before committing so each RuleChunk has its database ID for Phase 2 vector updates.
+                        saved = rulebookRepository.saveAndFlush(saved);
+                        List<ChunkEmbeddingService.ChunkEmbeddingInput> embeddingInputs =
+                                toEmbeddingInputs(saved.getChunks());
+                        return new PersistedRulebook(saved.getId(), RulebookSummary.from(saved), embeddingInputs);
+                    } catch (RuntimeException e) {
+                        // Compensate for the filesystem write since DB rollback will not remove the saved file.
+                        markdownStorageService.deleteIfExists(markdownFile);
+                        throw e;
+                    }
+                }),
+                "Rulebook persistence transaction returned null"
+        );
+
+        if (!chunkEmbeddingService.isEnabled()) {
+            return persisted.summary();
         }
 
-        // Flush early to obtain generated Rulebook and RulebookSection IDs for the filename and chunk FKs.
-        Rulebook saved = rulebookRepository.saveAndFlush(rulebook);
-
-        String markdownFile = markdownStorageService.save(saved.getId(), saved.getTitle(), markdown);
+        notifyProgress(progressCallback, ImportJobStatus.EMBEDDING);
+        Long rulebookId = persisted.rulebookId();
         try {
-            saved.setMarkdownFile(markdownFile);
+            // Compute vectors outside any open DB transaction so API calls and retries hold no connection.
+            List<RuleChunkSearchRepository.ChunkVector> chunkVectors = computeChunkVectors(persisted.embeddingInputs());
+            String activeModel = chunkEmbeddingService.activeModelId();
 
-            for (SectionMapping mapping : mappings) {
-                RulebookSection persistedSection = mapping.entity();
-                MarkdownDocumentParser.ParsedSection parsedSection = mapping.parsed();
-                for (MarkdownDocumentParser.ParsedChunk parsedChunk : parsedSection.chunks()) {
-                    saved.addChunk(new RuleChunk(
-                            parsedChunk.pageNumber(),
-                            parsedChunk.chunkIndex(),
-                            persistedSection,
-                            persistedSection.getTitle(),
-                            persistedSection.getSectionPath(),
-                            parsedChunk.content(),
-                            ftsLanguageConfig
-                    ));
-                }
-            }
-
-            // Flush chunks before embedding so each RuleChunk has its database ID for native vector updates.
-            saved = rulebookRepository.saveAndFlush(saved);
-            if (chunkEmbeddingService.isEnabled()) {
-                notifyProgress(progressCallback, ImportJobStatus.EMBEDDING);
-                embedAndStoreChunks(saved, saved.getChunks());
-            }
-            return RulebookSummary.from(saved);
+            return Objects.requireNonNull(
+                    transactionTemplate.execute(status -> {
+                        if (!chunkVectors.isEmpty()) {
+                            ruleChunkSearchRepository.updateEmbeddings(chunkVectors);
+                        }
+                        Rulebook rulebook = rulebookRepository.findById(rulebookId)
+                                .orElseThrow(() -> new RulebookNotFoundException(rulebookId));
+                        rulebook.setEmbeddingModel(activeModel);
+                        return RulebookSummary.from(rulebookRepository.saveAndFlush(rulebook));
+                    }),
+                    "Rulebook embedding update transaction returned null"
+            );
         } catch (RuntimeException e) {
-            // Compensate for the filesystem write since DB rollback will not remove the saved file.
-            markdownStorageService.deleteIfExists(markdownFile);
-            throw e;
+            // Never delete the Markdown file or roll back Phase 1; callers can recover via re-embed.
+            String causeMessage = (e.getMessage() != null && !e.getMessage().isBlank())
+                    ? e.getMessage()
+                    : e.getClass().getSimpleName();
+            String message = "Rulebook " + rulebookId
+                    + " saved without embeddings (retry via POST /api/rulebooks/" + rulebookId + "/re-embed): "
+                    + causeMessage;
+            log.warn(message, e);
+            throw new RuntimeException(message, e);
         }
     }
 
-    private String embedAndStoreChunks(Rulebook rulebook, List<RuleChunk> chunks) {
-        if (!chunks.isEmpty()) {
-            List<ChunkEmbeddingService.ChunkEmbeddingInput> inputs = chunks.stream()
-                    .map(chunk -> new ChunkEmbeddingService.ChunkEmbeddingInput(
-                            chunk.getId(),
-                            chunk.getSectionPath(),
-                            chunk.getContent()
-                    ))
-                    .toList();
-            List<float[]> vectors = chunkEmbeddingService.embedChunks(inputs);
-            List<RuleChunkSearchRepository.ChunkVector> chunkVectors = new ArrayList<>(chunks.size());
-            for (int i = 0; i < chunks.size(); i++) {
-                chunkVectors.add(new RuleChunkSearchRepository.ChunkVector(chunks.get(i).getId(), vectors.get(i)));
-            }
-            ruleChunkSearchRepository.updateEmbeddings(chunkVectors);
+    private List<ChunkEmbeddingService.ChunkEmbeddingInput> toEmbeddingInputs(List<RuleChunk> chunks) {
+        return chunks.stream()
+                .map(chunk -> new ChunkEmbeddingService.ChunkEmbeddingInput(
+                        chunk.getId(),
+                        chunk.getSectionPath(),
+                        chunk.getContent()
+                ))
+                .toList();
+    }
+
+    private List<RuleChunkSearchRepository.ChunkVector> computeChunkVectors(
+            List<ChunkEmbeddingService.ChunkEmbeddingInput> inputs
+    ) {
+        if (inputs.isEmpty()) {
+            return List.of();
         }
-        String activeModel = chunkEmbeddingService.activeModelId();
-        rulebook.setEmbeddingModel(activeModel);
-        rulebookRepository.saveAndFlush(rulebook);
-        return activeModel;
+        List<float[]> vectors = chunkEmbeddingService.embedChunks(inputs);
+        List<RuleChunkSearchRepository.ChunkVector> chunkVectors = new ArrayList<>(inputs.size());
+        for (int i = 0; i < inputs.size(); i++) {
+            chunkVectors.add(new RuleChunkSearchRepository.ChunkVector(inputs.get(i).chunkId(), vectors.get(i)));
+        }
+        return chunkVectors;
     }
 
     private void notifyProgress(Consumer<ImportJobStatus> progressCallback, ImportJobStatus status) {
@@ -515,7 +585,11 @@ public class RulebookService {
     }
 
     /**
-     * Clears and regenerates all vector embeddings for a single rulebook using the active embedding model.
+     * Regenerates all vector embeddings for a single rulebook using the active embedding model.
+     *
+     * <p>New vectors are computed outside any database transaction before existing vectors are
+     * cleared and replaced in a short write transaction, so a failed re-embed neither holds a
+     * database connection during API calls nor wipes existing embeddings.
      *
      * @param rulebookId identifier of the rulebook to re-embed; must not be {@code null}
      * @return summary of the re-embedding operation including active model ID and processed chunk count
@@ -523,7 +597,6 @@ public class RulebookService {
      * @throws IllegalStateException     if the embedding model is disabled
      * @throws RulebookNotFoundException if no rulebook exists for {@code rulebookId}
      */
-    @Transactional
     public ReembedResult reembedRulebook(Long rulebookId) {
         if (rulebookId == null) {
             throw new IllegalArgumentException("rulebookId must not be null");
@@ -531,36 +604,67 @@ public class RulebookService {
         if (!chunkEmbeddingService.isEnabled()) {
             throw new IllegalStateException("Embedding model is disabled");
         }
-        Rulebook rulebook = rulebookRepository.findById(rulebookId)
-                .orElseThrow(() -> new RulebookNotFoundException(rulebookId));
-        return reembedRulebookInternal(rulebook);
+        return reembedRulebookInternal(rulebookId);
     }
 
     /**
-     * Clears and regenerates vector embeddings across every ingested rulebook.
+     * Regenerates vector embeddings across every ingested rulebook.
+     *
+     * <p>Each rulebook's new vectors are computed outside any database transaction before its
+     * existing vectors are cleared and replaced in a short write transaction.
      *
      * @return per-rulebook re-embedding results in repository iteration order
      * @throws IllegalStateException if the embedding model is disabled
      */
-    @Transactional
     public List<ReembedResult> reembedAllRulebooks() {
         if (!chunkEmbeddingService.isEnabled()) {
             throw new IllegalStateException("Embedding model is disabled");
         }
-        List<Rulebook> rulebooks = rulebookRepository.findAll();
-        List<ReembedResult> results = new ArrayList<>(rulebooks.size());
-        for (Rulebook rulebook : rulebooks) {
-            results.add(reembedRulebookInternal(rulebook));
+        List<Long> rulebookIds = transactionTemplate.execute(status ->
+                rulebookRepository.findAll().stream()
+                        .map(Rulebook::getId)
+                        .toList()
+        );
+        if (rulebookIds == null || rulebookIds.isEmpty()) {
+            return List.of();
+        }
+        List<ReembedResult> results = new ArrayList<>(rulebookIds.size());
+        for (Long rulebookId : rulebookIds) {
+            results.add(reembedRulebookInternal(rulebookId));
         }
         return results;
     }
 
-    private ReembedResult reembedRulebookInternal(Rulebook rulebook) {
-        List<RuleChunk> chunks = ruleChunkRepository.findByRulebookIdOrderByChunkIndexAsc(rulebook.getId());
-        // Clear old vectors first so partial/stale embeddings do not remain if chunking or model dimensions changed.
-        ruleChunkSearchRepository.clearEmbeddings(rulebook.getId());
-        String modelId = embedAndStoreChunks(rulebook, chunks);
-        return new ReembedResult(rulebook.getId(), modelId, chunks.size());
+    private ReembedResult reembedRulebookInternal(Long rulebookId) {
+        List<ChunkEmbeddingService.ChunkEmbeddingInput> inputs = transactionTemplate.execute(status -> {
+            if (!rulebookRepository.existsById(rulebookId)) {
+                throw new RulebookNotFoundException(rulebookId);
+            }
+            List<RuleChunk> chunks = ruleChunkRepository.findByRulebookIdOrderByChunkIndexAsc(rulebookId);
+            return toEmbeddingInputs(chunks);
+        });
+        List<ChunkEmbeddingService.ChunkEmbeddingInput> safeInputs = inputs != null ? inputs : List.of();
+
+        // Compute new vectors outside any DB transaction so API calls/retries never hold a connection
+        // and failures leave existing embeddings intact.
+        List<RuleChunkSearchRepository.ChunkVector> chunkVectors = computeChunkVectors(safeInputs);
+        String activeModel = chunkEmbeddingService.activeModelId();
+
+        return Objects.requireNonNull(
+                transactionTemplate.execute(status -> {
+                    Rulebook rulebook = rulebookRepository.findById(rulebookId)
+                            .orElseThrow(() -> new RulebookNotFoundException(rulebookId));
+                    // Clear old vectors only after new vectors succeeded so stale dimensions/partial data cannot remain.
+                    ruleChunkSearchRepository.clearEmbeddings(rulebookId);
+                    if (!chunkVectors.isEmpty()) {
+                        ruleChunkSearchRepository.updateEmbeddings(chunkVectors);
+                    }
+                    rulebook.setEmbeddingModel(activeModel);
+                    rulebookRepository.saveAndFlush(rulebook);
+                    return new ReembedResult(rulebookId, activeModel, safeInputs.size());
+                }),
+                "Re-embed update transaction returned null"
+        );
     }
 
     /**
@@ -895,4 +999,10 @@ public class RulebookService {
     }
 
     private record SectionMapping(RulebookSection entity, MarkdownDocumentParser.ParsedSection parsed) {}
+
+    private record PersistedRulebook(
+            Long rulebookId,
+            RulebookSummary summary,
+            List<ChunkEmbeddingService.ChunkEmbeddingInput> embeddingInputs
+    ) {}
 }

@@ -28,3 +28,4 @@
 - **Cloud PDF-to-Markdown APIs (LlamaParse, Mistral OCR, etc.):** Optional `RulebookExtractor` implementation for offloading difficult layouts or scanned documents to managed APIs.
 - **In-place Markdown Editing & Re-indexing:** Allow editing and re-indexing stored rulebook Markdown files for existing rulebooks.
 - **Distinguish Rules, Lore, and Story books:** Add Resources for Lore background and specific Story information, like characters, backstories, locations, etc.
+- **Restart not finished Jobs** When a Job fails restart it when possible and practical.

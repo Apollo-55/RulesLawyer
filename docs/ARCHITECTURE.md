@@ -43,7 +43,7 @@ flowchart TD
 | `RulebookController` | REST endpoints for sync/async upload, job polling, search, navigation, Markdown export, deletion, and re-embedding | [`RulebookController.java`](../src/main/java/io/github/apollo55/ruleslawyer/rulebook/web/RulebookController.java) |
 | `ImportJobService` | Bounded in-memory async import job manager (`ConcurrentHashMap`, retains up to 100 most recent finished jobs, never evicts active jobs) with daemon executor (`ruleslawyer.import-jobs.max-concurrency`) | [`ImportJobService.java`](../src/main/java/io/github/apollo55/ruleslawyer/rulebook/service/ImportJobService.java) |
 | `RulebookMcpTools` & `McpToolConfig` | Registers the 5 `@Tool` methods via `MethodToolCallbackProvider` | [`RulebookMcpTools.java`](../src/main/java/io/github/apollo55/ruleslawyer/mcp/RulebookMcpTools.java) |
-| `RulebookService` | Central business logic for import, search, TOC/section/chunk retrieval, and re-embedding (emits `ImportJobStatus` progress callbacks when called asynchronously) | [`RulebookService.java`](../src/main/java/io/github/apollo55/ruleslawyer/rulebook/service/RulebookService.java) |
+| `RulebookService` | Central business logic for two-phase persist-before-embed import, search, TOC/section/chunk retrieval, and safe re-embedding (uses `TransactionTemplate` for short commit phases so PDF extraction and embedding calls never hold DB connections) | [`RulebookService.java`](../src/main/java/io/github/apollo55/ruleslawyer/rulebook/service/RulebookService.java) |
 | `DelegatingRulebookExtractor` | `@Primary` `RulebookExtractor` routing each extraction to `OpenDataLoaderPdfExtractor` or `DoclingRulebookExtractor` using per-request `ExtractionOptions` or `PdfExtractorProperties` | [`DelegatingRulebookExtractor.java`](../src/main/java/io/github/apollo55/ruleslawyer/rulebook/service/DelegatingRulebookExtractor.java) |
 | `OpenDataLoaderPdfExtractor` | Embedded `RulebookExtractor`; validates `%PDF-` header and PDFBox page count, applies `useStructTree`/`readingOrder`/`includeHeaderFooter`/`threads` layout options, and extracts Markdown | [`OpenDataLoaderPdfExtractor.java`](../src/main/java/io/github/apollo55/ruleslawyer/rulebook/service/OpenDataLoaderPdfExtractor.java) |
 | `DoclingRulebookExtractor` | External `RulebookExtractor` calling `docling-serve`'s async task API (`POST /v1/convert/file/async`, `GET /v1/status/poll/{task_id}`, `GET /v1/result/{task_id}`), rewriting page-break placeholders into `<!-- page: N -->` markers, with optional automatic fallback to OpenDataLoader | [`DoclingRulebookExtractor.java`](../src/main/java/io/github/apollo55/ruleslawyer/rulebook/service/DoclingRulebookExtractor.java) |
@@ -51,7 +51,7 @@ flowchart TD
 | `MarkdownDocumentParser` | Parses `#` headings (aligning preamble level with the first explicit heading and keeping colon-labels / key-value lines inline as bold text), fenced code blocks, and page markers into sections and builds `sectionPath` | [`MarkdownDocumentParser.java`](../src/main/java/io/github/apollo55/ruleslawyer/rulebook/service/MarkdownDocumentParser.java) |
 | `TextChunker` | Splits blocks into page-annotated chunks up to `DEFAULT_MAX_CHARS = 900` | [`TextChunker.java`](../src/main/java/io/github/apollo55/ruleslawyer/rulebook/service/TextChunker.java) |
 | `MarkdownStorageService` | Writes and reads full `.md` files under `ruleslawyer.storage.markdown-dir` (`./data/markdown`) | [`MarkdownStorageService.java`](../src/main/java/io/github/apollo55/ruleslawyer/rulebook/service/MarkdownStorageService.java) |
-| `ChunkEmbeddingService` | Generates 384-dimensional vectors in batches (including E5 prefix handling) | [`ChunkEmbeddingService.java`](../src/main/java/io/github/apollo55/ruleslawyer/rulebook/service/ChunkEmbeddingService.java) |
+| `ChunkEmbeddingService` | Generates 384-dimensional vectors in batches (including E5 prefix handling), with rate-limit retry/backoff (`retryDelay` parsing) and optional inter-batch delay | [`ChunkEmbeddingService.java`](../src/main/java/io/github/apollo55/ruleslawyer/rulebook/service/ChunkEmbeddingService.java) |
 | `RuleChunkSearchRepository` | Native PostgreSQL CTE search (`JdbcClient`) supporting `HYBRID`, `KEYWORD`, and `SEMANTIC` | [`RuleChunkSearchRepository.java`](../src/main/java/io/github/apollo55/ruleslawyer/rulebook/repository/RuleChunkSearchRepository.java) |
 
 ---
@@ -71,13 +71,13 @@ flowchart LR
     MDIN --> PARSE
 
     PARSE --> CHUNK["TextChunker (PagedChunk, max 900 chars)"]
-    CHUNK --> DB1["PostgreSQL (save Rulebook + RulebookSection)"]
-    DB1 --> DISK["MarkdownStorageService (write id-slug.md to disk)"]
-    DISK --> DB2["PostgreSQL (save RuleChunk + trigger-managed tsvector)"]
-    DB2 --> EMBCHK{"ChunkEmbeddingService enabled?"}
+    CHUNK --> P1["Phase 1 Short Tx: save Rulebook + Sections + Markdown + Chunks"]
+    P1 -- "commit (durable)" --> EMBCHK{"ChunkEmbeddingService enabled?"}
+    P1 -. "Phase 1 error only" .-> COMP["Delete Markdown file + rollback"]
 
-    EMBCHK -- "Yes" --> EMB["ChunkEmbeddingService.embedChunks (batch size 64, 384 dims)"]
-    EMB --> VEC["RuleChunkSearchRepository.updateEmbeddings + set embedding_model"]
+    EMBCHK -- "Yes" --> EMB["Phase 2 (no DB tx): embedChunks (retries/backoff)"]
+    EMB -- "OK" --> VEC["Phase 2 Short Tx: updateEmbeddings + set embedding_model"]
+    EMB -. "error" .-> KEEP["Keep Phase 1 data & file; throw retry hint"]
     VEC --> RESP["RulebookSummary (HTTP 201)"]
 
     EMBCHK -- "No (provider=none)" --> RESP
@@ -104,7 +104,7 @@ Configured via [`PdfExtractorProperties`](../src/main/java/io/github/apollo55/ru
 | `ruleslawyer.pdf.include-header-footer` | `RULESLAWYER_PDF_INCLUDE_HEADER_FOOTER` | `false` | Whether OpenDataLoader includes detected page headers and footers |
 | `ruleslawyer.pdf.threads` | `RULESLAWYER_PDF_THREADS` | `1` | Worker thread count passed to OpenDataLoader |
 | `ruleslawyer.pdf.docling-url` | `RULESLAWYER_PDF_DOCLING_URL` | `http://localhost:5001` | Base URL of the `docling-serve` instance |
-| `ruleslawyer.pdf.docling-timeout-seconds` | `RULESLAWYER_PDF_DOCLING_TIMEOUT_SECONDS` | `1800` | Overall deadline (in seconds) for submitting and polling a Docling-Serve async conversion task |
+| `ruleslawyer.pdf.docling-timeout-seconds` | `RULESLAWYER_PDF_DOCLING_TIMEOUT_SECONDS` | `3600` | Overall deadline (in seconds) for submitting and polling a Docling-Serve async conversion task |
 | `ruleslawyer.pdf.docling-fallback-to-open-data-loader` | `RULESLAWYER_PDF_DOCLING_FALLBACK_TO_OPEN_DATA_LOADER` | `true` | Automatically fall back to OpenDataLoader if Docling-Serve fails |
 | `ruleslawyer.pdf.docling-do-ocr` | `RULESLAWYER_PDF_DOCLING_DO_OCR` | `false` | Enable OCR inside Docling-Serve |
 | `ruleslawyer.pdf.docling-page-break-placeholder` | `RULESLAWYER_PDF_DOCLING_PAGE_BREAK_PLACEHOLDER` | `<!-- ruleslawyer-page-break -->` | Placeholder rewritten to sequential `<!-- page: N -->` markers |
@@ -120,6 +120,9 @@ Both `POST /api/rulebooks` endpoints support asynchronous ingestion to avoid HTT
 - **Direct Markdown (`importMarkdownRulebook`):** Validates strict UTF-8 decoding (for multipart uploads via `decodeUtf8Strict`) and rejects binary null bytes (`\0`). If ``<!-- page: N -->`` markers are already present in the Markdown, `MarkdownDocumentParser` preserves page numbers; otherwise `page_count` defaults to `0` (or the highest observed marker).
 - **Structuring & Chunking:** `MarkdownDocumentParser` maintains a heading stack to construct `section_path` (e.g., `Combat > Actions in Combat > Grapple`, truncated to 1000 characters). Text before the first heading is titled `"Introduction"` (or the document fallback `title` when no headings exist). `TextChunker` splits oversized blocks (> 900 chars) at sentence boundaries, or line-by-line for tables (`|`) and fenced code blocks (```` ``` ````, `~~~`).
 - **Disk Persistence (`MarkdownStorageService`):** Stores the full Markdown document as `<rulebookId>-<slug>.md` in `ruleslawyer.storage.markdown-dir` (default `./data/markdown`) with path-traversal protection (`resolveSafe`).
+- **Two-Phase Persist-Before-Embed (`RulebookService`):** Extraction, parsing, and embedding API calls never execute inside a database transaction (`TransactionTemplate` wraps only the short DB write phases):
+  - **Phase 1 (short commit):** Persists `rulebooks` (`embedding_model = null`), `rulebook_sections`, the `.md` file on disk, and `rule_chunks` (trigger-updating `search_vector`), then commits. Compensating file deletion (`deleteIfExists`) runs only if Phase 1 itself throws.
+  - **Phase 2 (outside DB tx → short commit):** Emits `ImportJobStatus.EMBEDDING`, invokes `ChunkEmbeddingService.embedChunks(...)` outside any transaction (so rate-limit retries never hold a DB connection), and then writes vectors + `embedding_model` in a second short transaction. If Phase 2 fails, Phase 1 data and the Markdown file remain intact and searchable via `KEYWORD` mode; a warning is logged and a `RuntimeException` is thrown with `"Rulebook <id> saved without embeddings (retry via POST /api/rulebooks/<id>/re-embed): <cause>"`.
 
 ---
 
@@ -261,10 +264,11 @@ flowchart LR
 
     CES --> DB["PostgreSQL rule_chunks.embedding (vector 384)"]
 
-    SWITCH["Runtime provider switch"] --> RE["POST /api/rulebooks/re-embed (or /:rulebookId/re-embed)"]
-    RE --> CLEAR["clearEmbeddings(rulebookId)"]
-    CLEAR --> CES
-    CES --> UPD["updateEmbeddings + update rulebooks.embedding_model"]
+    SWITCH["Runtime provider switch / retry"] --> RE["POST /api/rulebooks/re-embed (or /:rulebookId/re-embed)"]
+    RE --> FETCH["Short Tx: read chunk inputs"]
+    FETCH --> CES2["No DB Tx: embedChunks (retries/backoff)"]
+    CES2 -- "OK" --> SWAP["Short Tx: clearEmbeddings + updateEmbeddings + set embedding_model"]
+    CES2 -. "error" .-> SAFE["Existing vectors preserved"]
 ```
 
 ### Provider Configuration ([`application.yaml`](../src/main/resources/application.yaml) & [`EmbeddingProperties`](../src/main/java/io/github/apollo55/ruleslawyer/rulebook/service/EmbeddingProperties.java))
@@ -276,7 +280,20 @@ flowchart LR
 | `openai` | `text-embedding-3-small` | `384` | Requires `OPENAI_API_KEY`. Configured via `spring.ai.openai.embedding.options`. |
 | `none` | – | – | Disables the `EmbeddingModel` bean. Imports store chunks without vectors (`embedding_model = null`); `HYBRID` falls back to `KEYWORD`; `SEMANTIC` and `re-embed` return `400 Bad Request`. |
 
-Additional properties under `ruleslawyer.embedding.*`: `dimensions` (`384`), `batch-size` (`64`), and optional `query-prefix` / `document-prefix` overrides.
+Additional properties under `ruleslawyer.embedding.*` ([`application.yaml`](../src/main/resources/application.yaml)):
+
+| Property | Env Variable | Default | Description |
+|---|---|---|---|
+| `dimensions` | – | `384` | Expected vector dimensionality across all providers |
+| `batch-size` | `RULESLAWYER_EMBEDDING_BATCH_SIZE` | `64` | Chunks embedded per provider request |
+| `max-retries` | `RULESLAWYER_EMBEDDING_MAX_RETRIES` | `6` | Max retries per batch on HTTP 429 / rate-limit errors |
+| `initial-retry-delay-ms` | `RULESLAWYER_EMBEDDING_INITIAL_RETRY_DELAY_MS` | `2000` | Initial exponential backoff delay when no `retryDelay` hint is returned |
+| `max-retry-delay-ms` | `RULESLAWYER_EMBEDDING_MAX_RETRY_DELAY_MS` | `60000` | Upper cap for parsed `retryDelay` hints and exponential backoff |
+| `batch-delay-ms` | `RULESLAWYER_EMBEDDING_BATCH_DELAY_MS` | `0` | Optional pause between consecutive batches to avoid rate limits |
+
+Optional `query-prefix` / `document-prefix` overrides are also supported.
+
+During `re-embed`, new vectors are computed outside any database transaction *before* `clearEmbeddings` and `updateEmbeddings` execute in a short write transaction, ensuring a failed re-embed neither holds a connection during API calls nor wipes existing vectors.
 
 ---
 
