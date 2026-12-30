@@ -166,6 +166,8 @@ Optional PDF upload parameters:
 
 **Directly from a Markdown file (sync by default; pass `?async=true` for async):**
 
+For the most reliable results, use Docling or a similar tool to generate Markdown manually, check the Markdown for errors or conversion artifacts, then upload the Markdown file directly. This currently works better than relying on PDF conversion during upload.
+
 ```bash
 # Multipart .md upload (skips PDF extraction)
 curl -X POST http://127.0.0.1:8080/api/rulebooks \
