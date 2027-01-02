@@ -1094,6 +1094,26 @@ class RulebookControllerE2eTest extends AbstractPostgresIntegrationTest {
                 .andExpect(jsonPath("$.truncated").value(false));
     }
 
+    @Test
+    void rejectsMistralOcrUploadImmediatelyWhenApiKeyIsDisabled() throws Exception {
+        byte[] pdfBytes = createSamplePdf(List.of("Scanned rulebook page."));
+        MockMultipartFile file = new MockMultipartFile(
+                "file",
+                "scan.pdf",
+                MediaType.APPLICATION_PDF_VALUE,
+                pdfBytes
+        );
+
+        mockMvc.perform(multipart("/api/rulebooks")
+                        .file(file)
+                        .param("title", "Scanned Book")
+                        .param("gameSystem", "D&D 5e")
+                        .param("extractor", "mistral-ocr"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.detail").value(containsString("MISTRAL_API_KEY")));
+    }
+
     private String awaitAsyncJobCompletion(String jobId) throws Exception {
         Instant deadline = Instant.now().plus(Duration.ofSeconds(10));
         String lastBody = "";

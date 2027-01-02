@@ -28,7 +28,7 @@ import java.util.stream.Stream;
  * the class to guarantee thread-safe execution.
  */
 @Service
-public class OpenDataLoaderPdfExtractor implements RulebookExtractor {
+public class OpenDataLoaderPdfExtractor implements NamedRulebookExtractor {
 
     private static final Logger log = LoggerFactory.getLogger(OpenDataLoaderPdfExtractor.class);
 
@@ -39,7 +39,7 @@ public class OpenDataLoaderPdfExtractor implements RulebookExtractor {
      * Markdown page separator template passed to OpenDataLoader; {@code %page-number%}
      * is replaced with the 1-based page number.
      */
-    static final String PAGE_MARKER_TEMPLATE = "\n\n<!-- page: %page-number% -->\n\n";
+    static final String PAGE_MARKER_TEMPLATE = MarkdownExtractorSupport.PAGE_MARKER_TEMPLATE;
 
     private final PdfExtractorProperties properties;
 
@@ -58,6 +58,11 @@ public class OpenDataLoaderPdfExtractor implements RulebookExtractor {
     @Autowired
     public OpenDataLoaderPdfExtractor(PdfExtractorProperties properties) {
         this.properties = properties;
+    }
+
+    @Override
+    public String extractorId() {
+        return PdfExtractorProperties.EXTRACTOR_OPENDATALOADER;
     }
 
     /**

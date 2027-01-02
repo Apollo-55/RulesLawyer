@@ -1,5 +1,7 @@
 package io.github.apollo55.ruleslawyer.rulebook.service;
 
+import java.util.Locale;
+
 /**
  * Strategy interface for extracting page counts and Markdown content from raw PDF documents.
  */
@@ -29,10 +31,30 @@ public interface RulebookExtractor {
     }
 
     /**
+     * Validates and normalizes per-request PDF extraction options against the active extractor.
+     *
+     * @param options optional per-request extraction options; {@code null} uses configured defaults
+     * @return normalized extraction options
+     * @throws IllegalArgumentException if any option value is unsupported
+     * @throws IllegalStateException    if the selected extractor is missing required configuration
+     */
+    default ExtractionOptions validateOptions(ExtractionOptions options) {
+        ExtractionOptions effective = options != null ? options : ExtractionOptions.defaults();
+        String normalizedExtractor = (effective.extractor() != null && !effective.extractor().isBlank())
+                ? effective.extractor().trim().toLowerCase(Locale.ROOT)
+                : null;
+        String validatedReadingOrder = (effective.readingOrder() != null && !effective.readingOrder().isBlank())
+                ? PdfExtractorProperties.validateReadingOrder(effective.readingOrder())
+                : null;
+        return new ExtractionOptions(normalizedExtractor, validatedReadingOrder, effective.useStructTree());
+    }
+
+    /**
      * Optional per-request overrides applied during PDF extraction. Any {@code null}
      * (or blank string) field falls back to the configured {@link PdfExtractorProperties} value.
      *
-     * @param extractor     optional extractor backend override ({@code opendataloader} or {@code docling})
+     * @param extractor     optional extractor backend override (any registered backend, e.g.
+     *                      {@code opendataloader}, {@code docling}, or {@code mistral-ocr})
      * @param readingOrder  optional OpenDataLoader reading order override ({@code xycut} or {@code off})
      * @param useStructTree optional OpenDataLoader structure-tree override
      */

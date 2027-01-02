@@ -18,8 +18,6 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Locale;
 import java.util.Set;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /**
  * {@link RulebookExtractor} implementation that delegates PDF-to-Markdown conversion to an
@@ -28,7 +26,7 @@ import java.util.regex.Pattern;
  * to {@link OpenDataLoaderPdfExtractor} when Docling-Serve is unavailable or fails.
  */
 @Service
-public class DoclingRulebookExtractor implements RulebookExtractor {
+public class DoclingRulebookExtractor implements NamedRulebookExtractor {
 
     private static final Logger log = LoggerFactory.getLogger(DoclingRulebookExtractor.class);
     private static final String ASYNC_CONVERT_ENDPOINT = "/v1/convert/file/async";
@@ -40,7 +38,6 @@ public class DoclingRulebookExtractor implements RulebookExtractor {
     private static final int POLL_WAIT_SECONDS = 5;
     private static final long MIN_POLL_INTERVAL_MS = 200L;
 
-    private static final Pattern ATX_HEADING = Pattern.compile("^(#{1,6})\\s+(.*)$");
     private static final String SUCCESS_STATUS = "success";
     private static final String PARTIAL_SUCCESS_STATUS = "partial_success";
     private static final String FAILURE_STATUS = "failure";
@@ -79,6 +76,11 @@ public class DoclingRulebookExtractor implements RulebookExtractor {
                 .build();
     }
 
+    @Override
+    public String extractorId() {
+        return PdfExtractorProperties.EXTRACTOR_DOCLING;
+    }
+
     /**
      * Validates the supplied PDF bytes and converts them via Docling-Serve using default options.
      *
@@ -109,7 +111,7 @@ public class DoclingRulebookExtractor implements RulebookExtractor {
     @Override
     public ExtractedDocument extract(byte[] pdfBytes, ExtractionOptions options) {
         int totalPages = OpenDataLoaderPdfExtractor.validatePdfAndCountPages(pdfBytes);
-        String baseUrl = normalizeBaseUrl(properties.getDoclingUrl());
+        String baseUrl = MarkdownExtractorSupport.normalizeBaseUrl(properties.getDoclingUrl());
         String placeholder = properties.getDoclingPageBreakPlaceholder();
         int timeoutSeconds = Math.max(1, properties.getDoclingTimeoutSeconds());
         Instant deadline = Instant.now().plusSeconds(timeoutSeconds);
@@ -230,51 +232,7 @@ public class DoclingRulebookExtractor implements RulebookExtractor {
      * whitespace, and collapses repeated spaces in ATX headings.
      */
     static String sanitizeDoclingMarkdown(String mdContent) {
-        if (mdContent == null || mdContent.isEmpty()) {
-            return mdContent == null ? "" : mdContent;
-        }
-        String[] lines = mdContent.split("\\R", -1);
-        StringBuilder result = new StringBuilder(mdContent.length());
-        String activeFence = null;
-
-        for (int i = 0; i < lines.length; i++) {
-            if (i > 0) {
-                result.append('\n');
-            }
-            String line = lines[i];
-            String trimmed = line.strip();
-
-            if (activeFence != null) {
-                if (trimmed.startsWith(activeFence) && trimmed.substring(activeFence.length()).isBlank()) {
-                    activeFence = null;
-                }
-                result.append(line);
-                continue;
-            }
-
-            if (trimmed.startsWith("```")) {
-                activeFence = "```";
-                result.append(line);
-                continue;
-            }
-            if (trimmed.startsWith("~~~")) {
-                activeFence = "~~~";
-                result.append(line);
-                continue;
-            }
-
-            String cleaned = line.replace("\\t", " ")
-                    .replace('\t', ' ')
-                    .replaceAll("[ \\t]+$", "");
-            String cleanedTrimmed = cleaned.stripLeading();
-            Matcher headingMatcher = ATX_HEADING.matcher(cleanedTrimmed);
-            if (headingMatcher.matches()) {
-                String collapsedTitle = headingMatcher.group(2).strip().replaceAll(" {2,}", " ");
-                cleaned = headingMatcher.group(1) + (collapsedTitle.isEmpty() ? "" : " " + collapsedTitle);
-            }
-            result.append(cleaned);
-        }
-        return result.toString();
+        return MarkdownExtractorSupport.sanitizeMarkdown(mdContent, false);
     }
 
     private MultiValueMap<String, Object> buildMultipartBody(byte[] pdfBytes, String placeholder) {
@@ -294,18 +252,10 @@ public class DoclingRulebookExtractor implements RulebookExtractor {
         return body;
     }
 
-    private static String normalizeBaseUrl(String baseUrl) {
-        String trimmed = baseUrl == null ? "" : baseUrl.trim();
-        while (trimmed.endsWith("/")) {
-            trimmed = trimmed.substring(0, trimmed.length() - 1);
-        }
-        return trimmed;
-    }
-
     private static String insertPageMarkers(String mdContent, String placeholder) {
         StringBuilder result = new StringBuilder(mdContent.length() + 64);
         int pageNumber = 1;
-        result.append(pageMarker(pageNumber));
+        result.append(MarkdownExtractorSupport.pageMarker(pageNumber));
 
         if (placeholder == null || placeholder.isEmpty()) {
             result.append(mdContent);
@@ -317,16 +267,11 @@ public class DoclingRulebookExtractor implements RulebookExtractor {
         while ((matchIndex = mdContent.indexOf(placeholder, cursor)) >= 0) {
             result.append(mdContent, cursor, matchIndex);
             pageNumber++;
-            result.append(pageMarker(pageNumber));
+            result.append(MarkdownExtractorSupport.pageMarker(pageNumber));
             cursor = matchIndex + placeholder.length();
         }
         result.append(mdContent, cursor, mdContent.length());
         return result.toString();
-    }
-
-    private static String pageMarker(int pageNumber) {
-        return OpenDataLoaderPdfExtractor.PAGE_MARKER_TEMPLATE
-                .replace("%page-number%", String.valueOf(pageNumber));
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)

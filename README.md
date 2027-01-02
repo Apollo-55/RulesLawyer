@@ -159,7 +159,7 @@ curl http://127.0.0.1:8080/api/rulebooks/jobs
 
 Optional PDF upload parameters:
 - `language`: PostgreSQL FTS config (`german`), ISO code (`de`), BCP-47 tag (`de-DE`), or `simple` (defaults to `RULESLAWYER_FTS_DEFAULT_LANGUAGE`, `english`).
-- `extractor`: `opendataloader` or `docling`.
+- `extractor`: `opendataloader`, `docling`, or `mistral-ocr` (plus any custom registered `NamedRulebookExtractor`).
 - `readingOrder`: `xycut` or `off` (OpenDataLoader).
 - `useStructTree`: `true` or `false` (OpenDataLoader).
 - `async`: defaults to `true` for PDFs and `false` for Markdown; invalid PDFs or options fail fast with `400 Bad Request` before queuing.
@@ -261,7 +261,7 @@ Imports use a **two-phase persist-before-embed** flow: the rulebook metadata, se
 |---|---|
 | Language & Framework | Java 21, Spring Boot 4.2.0, Spring AI 2.1.0 |
 | Database & Migrations | PostgreSQL 17 (`docker.io/pgvector/pgvector:pg17`), `pgvector` (HNSW `vector_cosine_ops`, `vector(384)`), `tsvector` + GIN, `pg_trgm`, Flyway |
-| PDF & Markdown | `opendataloader-pdf-core` 2.5.0, Apache PDFBox 3.0.3, optional `docling-serve` sidecar |
+| PDF & Markdown | `opendataloader-pdf-core` 2.5.0, Apache PDFBox 3.0.3, optional `docling-serve` sidecar, optional Mistral OCR cloud API (`AbstractCloudRulebookExtractor` plugin base) |
 | Embeddings | Spring AI Transformers ONNX, Google GenAI Embedding, OpenAI Embedding |
 | API & MCP | Spring WebMVC (`200MB` default multipart limit), Springdoc OpenAPI / Swagger UI 3.3.0, Spring AI MCP Server WebMVC (`STATELESS`), Spring Boot Actuator (`health`, `info`) |
 | Testing | JUnit 5, Testcontainers (`pgvector/pgvector:pg17`), MockMvc |
@@ -277,7 +277,7 @@ Imports use a **two-phase persist-before-embed** flow: the rulebook metadata, se
 | `RULESLAWYER_MARKDOWN_DIR` | `./data/markdown` | Directory where stored `.md` files are written |
 | `RULESLAWYER_MAX_UPLOAD_SIZE` | `200MB` | Maximum multipart file/request upload size for PDF and Markdown uploads |
 | `RULESLAWYER_IMPORT_JOBS_MAX_CONCURRENCY` | `1` | Maximum concurrent background import jobs (`?async=true`) |
-| `RULESLAWYER_PDF_EXTRACTOR` | `opendataloader` | Default PDF extraction backend (`opendataloader` or `docling`) |
+| `RULESLAWYER_PDF_EXTRACTOR` | `opendataloader` | Default PDF extraction backend (`opendataloader`, `docling`, or `mistral-ocr`) |
 | `RULESLAWYER_PDF_READING_ORDER` | `xycut` | OpenDataLoader reading order (`xycut` or `off`) |
 | `RULESLAWYER_PDF_USE_STRUCT_TREE` | `true` | Whether OpenDataLoader uses the PDF structure tree when present |
 | `RULESLAWYER_PDF_INCLUDE_HEADER_FOOTER` | `false` | Whether OpenDataLoader includes detected page headers and footers |
@@ -287,6 +287,17 @@ Imports use a **two-phase persist-before-embed** flow: the rulebook metadata, se
 | `RULESLAWYER_PDF_DOCLING_TIMEOUT_SECONDS` | `3600` | Overall deadline (in seconds) for submitting and polling a Docling-Serve async task |
 | `RULESLAWYER_PDF_DOCLING_DO_OCR` | `false` | Enable OCR inside Docling-Serve |
 | `RULESLAWYER_PDF_DOCLING_PAGE_BREAK_PLACEHOLDER` | `<!-- ruleslawyer-page-break -->` | Placeholder rewritten to sequential `<!-- page: N -->` markers |
+| `RULESLAWYER_PDF_CLOUD_MAX_RETRIES` | `4` | Max retry attempts for cloud PDF extractors on HTTP `429`/`502`/`503`/`504` and network errors |
+| `RULESLAWYER_PDF_CLOUD_INITIAL_RETRY_DELAY_MS` | `1000` | Initial exponential backoff delay (ms) for cloud PDF extractors when no `Retry-After` header is present |
+| `RULESLAWYER_PDF_CLOUD_MAX_RETRY_DELAY_MS` | `30000` | Maximum retry delay cap (ms) for cloud PDF extractors |
+| `MISTRAL_API_KEY` | `disabled` | Mistral API key enabling the `mistral-ocr` cloud extractor (keep private; PDFs are sent externally when used) |
+| `RULESLAWYER_PDF_MISTRAL_BASE_URL` | `https://api.mistral.ai` | Base URL for the Mistral OCR API |
+| `RULESLAWYER_PDF_MISTRAL_MODEL` | `mistral-ocr-latest` | Mistral OCR model identifier |
+| `RULESLAWYER_PDF_MISTRAL_TIMEOUT_SECONDS` | `600` | Overall timeout deadline (seconds) for Mistral OCR upload, retries, and conversion |
+| `RULESLAWYER_PDF_MISTRAL_MAX_CHUNK_BYTES` | `41943040` | Split threshold in bytes (40 MiB, safely below Mistral's 50 MB limit) |
+| `RULESLAWYER_PDF_MISTRAL_MAX_PAGES_PER_CHUNK` | `500` | Maximum pages per Mistral OCR request chunk |
+| `RULESLAWYER_PDF_MISTRAL_DELETE_UPLOADED_FILE` | `true` | Delete temporary uploaded PDFs from Mistral after OCR finishes |
+| `RULESLAWYER_PDF_MISTRAL_FALLBACK_TO_OPEN_DATA_LOADER` | `false` | Fall back to OpenDataLoader on runtime Mistral OCR errors (disabled by default so scanned PDFs fail visibly) |
 | `RULESLAWYER_FTS_DEFAULT_LANGUAGE` | `english` | Default PostgreSQL FTS language for rulebooks uploaded without an explicit `language` |
 | `RULESLAWYER_EMBEDDING_PROVIDER` | `transformers` | `transformers`, `google-genai`, `openai`, or `none` |
 | `RULESLAWYER_EMBEDDING_BATCH_SIZE` | `64` | Chunks embedded per batch (use `8` to reduce local ONNX RAM spikes) |

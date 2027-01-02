@@ -37,6 +37,13 @@ services:
       # RULESLAWYER_PDF_DOCLING_URL: http://docling-serve:5001
       # RULESLAWYER_PDF_DOCLING_FALLBACK_TO_OPEN_DATA_LOADER: "true"
 
+      # --- Optional Mistral OCR Cloud PDF Extractor (scanned / complex layouts) ---
+      # Note: uploads PDF pages to Mistral's API; uploaded files are deleted after OCR by default.
+      # RULESLAWYER_PDF_EXTRACTOR: mistral-ocr
+      # MISTRAL_API_KEY: your-mistral-api-key-here
+      # RULESLAWYER_PDF_MISTRAL_MODEL: mistral-ocr-latest
+      # RULESLAWYER_PDF_MISTRAL_FALLBACK_TO_OPEN_DATA_LOADER: "false"
+
     # Uncomment when using Profile B (Local ONNX):
     # mem_limit: 3072m
 

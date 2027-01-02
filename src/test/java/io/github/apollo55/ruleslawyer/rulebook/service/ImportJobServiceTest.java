@@ -41,7 +41,13 @@ class ImportJobServiceTest {
         rulebookService = mock(RulebookService.class);
         searchProperties = mock(SearchProperties.class);
         when(searchProperties.resolveDefaultFtsLanguage()).thenReturn(FtsLanguage.ENGLISH);
-        importJobService = new ImportJobService(rulebookService, searchProperties, 2);
+        PdfExtractorProperties pdfProperties = new PdfExtractorProperties();
+        OpenDataLoaderPdfExtractor odl = new OpenDataLoaderPdfExtractor(pdfProperties);
+        DoclingRulebookExtractor docling = new DoclingRulebookExtractor(pdfProperties, odl);
+        MistralOcrRulebookExtractor mistral = new MistralOcrRulebookExtractor(pdfProperties, odl);
+        DelegatingRulebookExtractor delegating =
+                new DelegatingRulebookExtractor(pdfProperties, List.of(odl, docling, mistral));
+        importJobService = new ImportJobService(rulebookService, searchProperties, delegating, 2);
     }
 
     @AfterEach
@@ -281,6 +287,14 @@ class ImportJobServiceTest {
                 null,
                 new RulebookExtractor.ExtractionOptions(null, "zigzag", null)
         )).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> importJobService.submitPdfImport(
+                "Title",
+                "D&D 5e",
+                validPdf,
+                null,
+                new RulebookExtractor.ExtractionOptions("mistral-ocr", null, null)
+        )).isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("MISTRAL_API_KEY");
 
         assertThatThrownBy(() -> importJobService.submitMarkdownImport("", "D&D 5e", "# Text", null))
                 .isInstanceOf(IllegalArgumentException.class);

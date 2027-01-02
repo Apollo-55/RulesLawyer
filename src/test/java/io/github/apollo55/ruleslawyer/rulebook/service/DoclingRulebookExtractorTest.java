@@ -275,7 +275,7 @@ class DoclingRulebookExtractorTest {
 
         OpenDataLoaderPdfExtractor odl = new OpenDataLoaderPdfExtractor(properties);
         DoclingRulebookExtractor docling = new DoclingRulebookExtractor(properties, odl);
-        DelegatingRulebookExtractor delegating = new DelegatingRulebookExtractor(properties, odl, docling);
+        DelegatingRulebookExtractor delegating = new DelegatingRulebookExtractor(properties, List.of(odl, docling));
 
         byte[] pdfBytes = createPdf(1);
 

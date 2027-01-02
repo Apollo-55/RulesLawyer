@@ -84,6 +84,19 @@ ruleslawyer:
     docling-fallback-to-open-data-loader: ${RULESLAWYER_PDF_DOCLING_FALLBACK_TO_OPEN_DATA_LOADER:true}
     docling-do-ocr: ${RULESLAWYER_PDF_DOCLING_DO_OCR:false}
     docling-page-break-placeholder: ${RULESLAWYER_PDF_DOCLING_PAGE_BREAK_PLACEHOLDER:<!-- ruleslawyer-page-break -->}
+    cloud:
+      max-retries: ${RULESLAWYER_PDF_CLOUD_MAX_RETRIES:4}
+      initial-retry-delay-ms: ${RULESLAWYER_PDF_CLOUD_INITIAL_RETRY_DELAY_MS:1000}
+      max-retry-delay-ms: ${RULESLAWYER_PDF_CLOUD_MAX_RETRY_DELAY_MS:30000}
+    mistral:
+      api-key: ${MISTRAL_API_KEY:disabled}
+      base-url: ${RULESLAWYER_PDF_MISTRAL_BASE_URL:https://api.mistral.ai}
+      model: ${RULESLAWYER_PDF_MISTRAL_MODEL:mistral-ocr-latest}
+      timeout-seconds: ${RULESLAWYER_PDF_MISTRAL_TIMEOUT_SECONDS:600}
+      max-chunk-bytes: ${RULESLAWYER_PDF_MISTRAL_MAX_CHUNK_BYTES:41943040}
+      max-pages-per-chunk: ${RULESLAWYER_PDF_MISTRAL_MAX_PAGES_PER_CHUNK:500}
+      delete-uploaded-file: ${RULESLAWYER_PDF_MISTRAL_DELETE_UPLOADED_FILE:true}
+      fallback-to-open-data-loader: ${RULESLAWYER_PDF_MISTRAL_FALLBACK_TO_OPEN_DATA_LOADER:false}
   storage:
     markdown-dir: ${RULESLAWYER_MARKDOWN_DIR:./data/markdown}
   embedding:

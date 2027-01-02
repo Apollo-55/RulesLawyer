@@ -81,7 +81,8 @@ public class RulebookController {
      * @param async         optional override controlling asynchronous execution; defaults to {@code true} for PDF uploads
      *                      (HTTP 202 Accepted with a {@code Location} header) and {@code false} for Markdown uploads
      *                      (HTTP 201 Created). Pass {@code async=false} for synchronous PDF import or {@code async=true} for async Markdown import
-     * @param extractor     optional PDF extractor backend override ({@code opendataloader} or {@code docling})
+     * @param extractor     optional PDF extractor backend override (any registered backend, e.g.
+     *                      {@code opendataloader}, {@code docling}, or {@code mistral-ocr})
      * @param readingOrder  optional OpenDataLoader reading order override ({@code xycut} or {@code off})
      * @param useStructTree optional OpenDataLoader structure-tree override
      * @return {@link RulebookSummary} (201 Created) when synchronous, or {@link ImportJobResponse} (202 Accepted) when async

@@ -18,6 +18,9 @@ public class PdfExtractorProperties {
     /** Extractor identifier for an external Docling-Serve instance. */
     public static final String EXTRACTOR_DOCLING = "docling";
 
+    /** Extractor identifier for the managed Mistral OCR cloud API. */
+    public static final String EXTRACTOR_MISTRAL_OCR = "mistral-ocr";
+
     /** Reading order mode that applies XY-Cut layout reconstruction. */
     public static final String READING_ORDER_XYCUT = "xycut";
 
@@ -53,6 +56,12 @@ public class PdfExtractorProperties {
 
     /** Placeholder inserted between pages by Docling-Serve and rewritten to page markers. */
     private String doclingPageBreakPlaceholder = "<!-- ruleslawyer-page-break -->";
+
+    /** Shared retry/backoff settings for managed cloud PDF extractor APIs. */
+    private CloudRetry cloud = new CloudRetry();
+
+    /** Configuration settings for the Mistral OCR cloud extractor. */
+    private Mistral mistral = new Mistral();
 
     public String getExtractor() {
         return extractor;
@@ -134,21 +143,49 @@ public class PdfExtractorProperties {
         this.doclingPageBreakPlaceholder = doclingPageBreakPlaceholder;
     }
 
+    public CloudRetry getCloud() {
+        return cloud;
+    }
+
+    public void setCloud(CloudRetry cloud) {
+        this.cloud = cloud != null ? cloud : new CloudRetry();
+    }
+
+    public Mistral getMistral() {
+        return mistral;
+    }
+
+    public void setMistral(Mistral mistral) {
+        this.mistral = mistral != null ? mistral : new Mistral();
+    }
+
     /**
      * Validates and normalizes an extractor backend identifier.
      *
      * @param value extractor name to validate
-     * @return normalized lowercase extractor name ({@code opendataloader} or {@code docling})
+     * @return normalized lowercase extractor name ({@code opendataloader}, {@code docling}, or {@code mistral-ocr})
      * @throws IllegalArgumentException if {@code value} is null, blank, or unsupported
      */
     public static String validateExtractor(String value) {
-        String normalized = normalize(value);
-        if (EXTRACTOR_OPENDATALOADER.equals(normalized) || EXTRACTOR_DOCLING.equals(normalized)) {
+        String normalized = normalizeExtractorId(value);
+        if (EXTRACTOR_OPENDATALOADER.equals(normalized)
+                || EXTRACTOR_DOCLING.equals(normalized)
+                || EXTRACTOR_MISTRAL_OCR.equals(normalized)) {
             return normalized;
         }
         throw new IllegalArgumentException(
-                "Unsupported PDF extractor '%s'; expected '%s' or '%s'"
-                        .formatted(value, EXTRACTOR_OPENDATALOADER, EXTRACTOR_DOCLING));
+                "Unsupported PDF extractor '%s'; expected '%s', '%s', or '%s'"
+                        .formatted(value, EXTRACTOR_OPENDATALOADER, EXTRACTOR_DOCLING, EXTRACTOR_MISTRAL_OCR));
+    }
+
+    /**
+     * Normalizes an extractor identifier by trimming and lowercasing it.
+     *
+     * @param value raw extractor identifier
+     * @return normalized lowercase identifier (empty string if {@code value} is {@code null})
+     */
+    public static String normalizeExtractorId(String value) {
+        return normalize(value);
     }
 
     /**
@@ -204,5 +241,138 @@ public class PdfExtractorProperties {
 
     private static String normalize(String value) {
         return value == null ? "" : value.trim().toLowerCase(Locale.ROOT);
+    }
+
+    /**
+     * Shared retry/backoff configuration for cloud PDF-to-Markdown API calls under {@code ruleslawyer.pdf.cloud}.
+     */
+    public static class CloudRetry {
+
+        /** Maximum retry attempts for HTTP 429/502/503/504 and transient network errors. */
+        private int maxRetries = 4;
+
+        /** Initial exponential backoff delay in milliseconds when no {@code Retry-After} header is returned. */
+        private long initialRetryDelayMs = 1000L;
+
+        /** Upper cap in milliseconds for both {@code Retry-After} hints and exponential backoff. */
+        private long maxRetryDelayMs = 30_000L;
+
+        public int getMaxRetries() {
+            return maxRetries;
+        }
+
+        public void setMaxRetries(int maxRetries) {
+            this.maxRetries = maxRetries;
+        }
+
+        public long getInitialRetryDelayMs() {
+            return initialRetryDelayMs;
+        }
+
+        public void setInitialRetryDelayMs(long initialRetryDelayMs) {
+            this.initialRetryDelayMs = initialRetryDelayMs;
+        }
+
+        public long getMaxRetryDelayMs() {
+            return maxRetryDelayMs;
+        }
+
+        public void setMaxRetryDelayMs(long maxRetryDelayMs) {
+            this.maxRetryDelayMs = maxRetryDelayMs;
+        }
+    }
+
+    /**
+     * Configuration settings for the Mistral OCR cloud extractor under {@code ruleslawyer.pdf.mistral}.
+     */
+    public static class Mistral {
+
+        /** Mistral API key (defaults to {@code "disabled"}). */
+        private String apiKey = "disabled";
+
+        /** Base URL of the Mistral API. */
+        private String baseUrl = "https://api.mistral.ai";
+
+        /** Mistral OCR model identifier. */
+        private String model = "mistral-ocr-latest";
+
+        /** Overall timeout deadline in seconds across upload, chunk splitting, retries, and OCR requests. */
+        private int timeoutSeconds = 600;
+
+        /** Maximum byte size per PDF chunk sent to Mistral (40 MiB safety margin below Mistral's 50 MB limit). */
+        private long maxChunkBytes = 40L * 1024L * 1024L;
+
+        /** Maximum page count per PDF chunk sent to Mistral. */
+        private int maxPagesPerChunk = 500;
+
+        /** Whether to delete uploaded temporary PDFs from Mistral after OCR completes. */
+        private boolean deleteUploadedFile = true;
+
+        /** Whether runtime failures from Mistral OCR should fall back to OpenDataLoader. */
+        private boolean fallbackToOpenDataLoader = false;
+
+        public String getApiKey() {
+            return apiKey;
+        }
+
+        public void setApiKey(String apiKey) {
+            this.apiKey = apiKey;
+        }
+
+        public String getBaseUrl() {
+            return baseUrl;
+        }
+
+        public void setBaseUrl(String baseUrl) {
+            this.baseUrl = baseUrl;
+        }
+
+        public String getModel() {
+            return model;
+        }
+
+        public void setModel(String model) {
+            this.model = model;
+        }
+
+        public int getTimeoutSeconds() {
+            return timeoutSeconds;
+        }
+
+        public void setTimeoutSeconds(int timeoutSeconds) {
+            this.timeoutSeconds = timeoutSeconds;
+        }
+
+        public long getMaxChunkBytes() {
+            return maxChunkBytes;
+        }
+
+        public void setMaxChunkBytes(long maxChunkBytes) {
+            this.maxChunkBytes = maxChunkBytes;
+        }
+
+        public int getMaxPagesPerChunk() {
+            return maxPagesPerChunk;
+        }
+
+        public void setMaxPagesPerChunk(int maxPagesPerChunk) {
+            this.maxPagesPerChunk = maxPagesPerChunk;
+        }
+
+        public boolean isDeleteUploadedFile() {
+            return deleteUploadedFile;
+        }
+
+        public void setDeleteUploadedFile(boolean deleteUploadedFile) {
+            this.deleteUploadedFile = deleteUploadedFile;
+        }
+
+        public boolean isFallbackToOpenDataLoader() {
+            return fallbackToOpenDataLoader;
+        }
+
+        public void setFallbackToOpenDataLoader(boolean fallbackToOpenDataLoader) {
+            this.fallbackToOpenDataLoader = fallbackToOpenDataLoader;
+        }
     }
 }

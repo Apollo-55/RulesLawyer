@@ -37,6 +37,7 @@ public class ImportJobService {
 
     private final RulebookService rulebookService;
     private final SearchProperties searchProperties;
+    private final RulebookExtractor rulebookExtractor;
     private final ExecutorService executorService;
     private final ConcurrentHashMap<UUID, JobRecord> jobs = new ConcurrentHashMap<>();
     private final Object evictionLock = new Object();
@@ -44,17 +45,20 @@ public class ImportJobService {
     /**
      * Constructs an {@code ImportJobService} with a bounded daemon worker pool.
      *
-     * @param rulebookService  Spring-proxied rulebook service executing imports inside transactions
-     * @param searchProperties search configuration supplying the default FTS language
-     * @param maxConcurrency   maximum concurrent import jobs (clamped to at least {@code 1})
+     * @param rulebookService   Spring-proxied rulebook service executing imports inside transactions
+     * @param searchProperties  search configuration supplying the default FTS language
+     * @param rulebookExtractor extractor registry used to fail-fast validate PDF extraction options
+     * @param maxConcurrency    maximum concurrent import jobs (clamped to at least {@code 1})
      */
     public ImportJobService(
             RulebookService rulebookService,
             SearchProperties searchProperties,
+            RulebookExtractor rulebookExtractor,
             @Value("${ruleslawyer.import-jobs.max-concurrency:1}") int maxConcurrency
     ) {
         this.rulebookService = rulebookService;
         this.searchProperties = searchProperties;
+        this.rulebookExtractor = rulebookExtractor;
         int workers = Math.max(1, maxConcurrency);
         AtomicInteger threadIndex = new AtomicInteger(1);
         this.executorService = Executors.newFixedThreadPool(workers, runnable -> {
@@ -111,17 +115,8 @@ public class ImportJobService {
         );
         RulebookExtractor.ExtractionOptions effectiveOptions =
                 options != null ? options : RulebookExtractor.ExtractionOptions.defaults();
-        String validatedExtractor = (effectiveOptions.extractor() != null && !effectiveOptions.extractor().isBlank())
-                ? PdfExtractorProperties.validateExtractor(effectiveOptions.extractor())
-                : null;
-        String validatedReadingOrder = (effectiveOptions.readingOrder() != null && !effectiveOptions.readingOrder().isBlank())
-                ? PdfExtractorProperties.validateReadingOrder(effectiveOptions.readingOrder())
-                : null;
-        RulebookExtractor.ExtractionOptions validatedOptions = new RulebookExtractor.ExtractionOptions(
-                validatedExtractor,
-                validatedReadingOrder,
-                effectiveOptions.useStructTree()
-        );
+        RulebookExtractor.ExtractionOptions validatedOptions =
+                rulebookExtractor.validateOptions(effectiveOptions);
         byte[] payloadCopy = pdfBytes.clone();
 
         return enqueueJob(normalizedTitle, normalizedSystem, resolvedLanguage.postgresConfig(),

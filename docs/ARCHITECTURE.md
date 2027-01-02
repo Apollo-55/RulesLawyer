@@ -18,10 +18,12 @@ flowchart TD
     CTRL --> SVC
     TOOLS --> SVC
 
-    SVC --> EXT["DelegatingRulebookExtractor (OpenDataLoader / Docling-Serve)"]
+    SVC --> EXT["DelegatingRulebookExtractor (NamedRulebookExtractor Registry)"]
     EXT --> ODL["OpenDataLoaderPdfExtractor (PDFBox + OpenDataLoader)"]
     EXT --> DOC["DoclingRulebookExtractor (async task API + fallback)"]
+    EXT --> MIS["MistralOcrRulebookExtractor (AbstractCloudRulebookExtractor)"]
     DOC -. "fallback when enabled" .-> ODL
+    MIS -. "fallback when enabled (default false)" .-> ODL
     SVC --> PARSER["MarkdownDocumentParser (Sections & Path Hierarchy)"]
     PARSER --> CHUNKER["TextChunker (Chunks max 900 chars)"]
     SVC --> STORE["MarkdownStorageService (Disk Storage)"]
@@ -44,10 +46,13 @@ flowchart TD
 | `ImportJobService` | Bounded in-memory async import job manager (`ConcurrentHashMap`, retains up to 100 most recent finished jobs, never evicts active jobs) with daemon executor (`ruleslawyer.import-jobs.max-concurrency`) | [`ImportJobService.java`](../src/main/java/io/github/apollo55/ruleslawyer/rulebook/service/ImportJobService.java) |
 | `RulebookMcpTools` & `McpToolConfig` | Registers the 5 `@Tool` methods via `MethodToolCallbackProvider` | [`RulebookMcpTools.java`](../src/main/java/io/github/apollo55/ruleslawyer/mcp/RulebookMcpTools.java) |
 | `RulebookService` | Central business logic for two-phase persist-before-embed import, search, TOC/section/chunk retrieval, and safe re-embedding (uses `TransactionTemplate` for short commit phases so PDF extraction and embedding calls never hold DB connections) | [`RulebookService.java`](../src/main/java/io/github/apollo55/ruleslawyer/rulebook/service/RulebookService.java) |
-| `DelegatingRulebookExtractor` | `@Primary` `RulebookExtractor` routing each extraction to `OpenDataLoaderPdfExtractor` or `DoclingRulebookExtractor` using per-request `ExtractionOptions` or `PdfExtractorProperties` | [`DelegatingRulebookExtractor.java`](../src/main/java/io/github/apollo55/ruleslawyer/rulebook/service/DelegatingRulebookExtractor.java) |
-| `OpenDataLoaderPdfExtractor` | Embedded `RulebookExtractor`; validates `%PDF-` header and PDFBox page count, applies `useStructTree`/`readingOrder`/`includeHeaderFooter`/`threads` layout options, and extracts Markdown | [`OpenDataLoaderPdfExtractor.java`](../src/main/java/io/github/apollo55/ruleslawyer/rulebook/service/OpenDataLoaderPdfExtractor.java) |
-| `DoclingRulebookExtractor` | External `RulebookExtractor` calling `docling-serve`'s async task API (`POST /v1/convert/file/async`, `GET /v1/status/poll/{task_id}`, `GET /v1/result/{task_id}`), rewriting page-break placeholders into `<!-- page: N -->` markers, with optional automatic fallback to OpenDataLoader | [`DoclingRulebookExtractor.java`](../src/main/java/io/github/apollo55/ruleslawyer/rulebook/service/DoclingRulebookExtractor.java) |
-| `PdfExtractorProperties` | `@ConfigurationProperties("ruleslawyer.pdf")` holding extractor, OpenDataLoader layout, and Docling-Serve settings plus `validateExtractor`/`validateReadingOrder` helpers | [`PdfExtractorProperties.java`](../src/main/java/io/github/apollo55/ruleslawyer/rulebook/service/PdfExtractorProperties.java) |
+| `DelegatingRulebookExtractor` | `@Primary` `RulebookExtractor` auto-discovering all `NamedRulebookExtractor` beans and routing extraction + fail-fast `validateOptions(...)` by per-request `ExtractionOptions` or `PdfExtractorProperties` | [`DelegatingRulebookExtractor.java`](../src/main/java/io/github/apollo55/ruleslawyer/rulebook/service/DelegatingRulebookExtractor.java) |
+| `NamedRulebookExtractor` | Plugin interface extending `RulebookExtractor` with `extractorId()` and `validateConfiguration()` for zero-touch backend registration | [`NamedRulebookExtractor.java`](../src/main/java/io/github/apollo55/ruleslawyer/rulebook/service/NamedRulebookExtractor.java) |
+| `AbstractCloudRulebookExtractor` | Reusable base class for managed cloud PDF-to-Markdown APIs handling API-key validation, PDF splitting (`PdfChunkSplitter`), retry/backoff (`CloudApiRetrySupport`), Markdown cleanup (`MarkdownExtractorSupport`), and optional fallback | [`AbstractCloudRulebookExtractor.java`](../src/main/java/io/github/apollo55/ruleslawyer/rulebook/service/AbstractCloudRulebookExtractor.java) |
+| `OpenDataLoaderPdfExtractor` | Embedded `NamedRulebookExtractor`; validates `%PDF-` header and PDFBox page count, applies `useStructTree`/`readingOrder`/`includeHeaderFooter`/`threads` layout options, and extracts Markdown | [`OpenDataLoaderPdfExtractor.java`](../src/main/java/io/github/apollo55/ruleslawyer/rulebook/service/OpenDataLoaderPdfExtractor.java) |
+| `DoclingRulebookExtractor` | External `NamedRulebookExtractor` calling `docling-serve`'s async task API (`POST /v1/convert/file/async`, `GET /v1/status/poll/{task_id}`, `GET /v1/result/{task_id}`), rewriting page-break placeholders into `<!-- page: N -->` markers, with optional automatic fallback to OpenDataLoader | [`DoclingRulebookExtractor.java`](../src/main/java/io/github/apollo55/ruleslawyer/rulebook/service/DoclingRulebookExtractor.java) |
+| `MistralOcrRulebookExtractor` | Cloud `NamedRulebookExtractor` using Mistral's Files API (`POST /v1/files`, `purpose=ocr`), OCR endpoint (`POST /v1/ocr`), inline table substitution, and best-effort `DELETE /v1/files/{id}` cleanup | [`MistralOcrRulebookExtractor.java`](../src/main/java/io/github/apollo55/ruleslawyer/rulebook/service/MistralOcrRulebookExtractor.java) |
+| `PdfExtractorProperties` | `@ConfigurationProperties("ruleslawyer.pdf")` holding extractor, OpenDataLoader layout, Docling-Serve, shared cloud retry (`cloud.*`), and Mistral OCR (`mistral.*`) settings | [`PdfExtractorProperties.java`](../src/main/java/io/github/apollo55/ruleslawyer/rulebook/service/PdfExtractorProperties.java) |
 | `MarkdownDocumentParser` | Parses `#` headings (aligning preamble level with the first explicit heading and keeping colon-labels / key-value lines inline as bold text), fenced code blocks, and page markers into sections and builds `sectionPath` | [`MarkdownDocumentParser.java`](../src/main/java/io/github/apollo55/ruleslawyer/rulebook/service/MarkdownDocumentParser.java) |
 | `TextChunker` | Splits blocks into page-annotated chunks up to `DEFAULT_MAX_CHARS = 900` | [`TextChunker.java`](../src/main/java/io/github/apollo55/ruleslawyer/rulebook/service/TextChunker.java) |
 | `MarkdownStorageService` | Writes and reads full `.md` files under `ruleslawyer.storage.markdown-dir` (`./data/markdown`) | [`MarkdownStorageService.java`](../src/main/java/io/github/apollo55/ruleslawyer/rulebook/service/MarkdownStorageService.java) |
@@ -85,11 +90,13 @@ flowchart LR
 
 ### Processing Details
 
-- **PDF Extraction (`DelegatingRulebookExtractor`, `OpenDataLoaderPdfExtractor`, `DoclingRulebookExtractor`):**
-  - Both backends share header and page-count validation (`OpenDataLoaderPdfExtractor.validatePdfAndCountPages`: non-empty bytes, `%PDF-` header within the first 1024 bytes, Apache PDFBox `Loader.loadPDF`).
-  - `DelegatingRulebookExtractor` (`@Primary`) resolves the backend from optional per-request `ExtractionOptions(extractor, readingOrder, useStructTree)` or `ruleslawyer.pdf.extractor` (`opendataloader` or `docling`), rejecting invalid values with `IllegalArgumentException` (`400 Bad Request`).
+- **PDF Extraction (`DelegatingRulebookExtractor`, `OpenDataLoaderPdfExtractor`, `DoclingRulebookExtractor`, `MistralOcrRulebookExtractor`):**
+  - All backends share header and page-count validation (`OpenDataLoaderPdfExtractor.validatePdfAndCountPages`: non-empty bytes, `%PDF-` header within the first 1024 bytes, Apache PDFBox `Loader.loadPDF`).
+  - `DelegatingRulebookExtractor` (`@Primary`) auto-discovers every `NamedRulebookExtractor` Spring bean into an immutable registry map, resolves the backend from optional per-request `ExtractionOptions(extractor, readingOrder, useStructTree)` or `ruleslawyer.pdf.extractor` (`opendataloader`, `docling`, `mistral-ocr`, or any future plugin bean), rejects invalid IDs with `IllegalArgumentException` (`400 Bad Request`), and invokes `validateConfiguration()` fail-fast (e.g. missing `MISTRAL_API_KEY` → `400 Bad Request`).
   - **`OpenDataLoaderPdfExtractor` (default):** Invokes `OpenDataLoaderPDF.processFile(...)` with `IMAGE_OUTPUT_OFF`, page separator ``\n\n<!-- page: %page-number% -->\n\n``, and configurable `useStructTree`, `readingOrder` (`xycut` or `off`), `includeHeaderFooter`, and `threads`.
-  - **`DoclingRulebookExtractor` (optional sidecar):** Submits multipart `POST {doclingUrl}/v1/convert/file/async` (`files`, `to_formats=md`, `do_ocr`, `md_page_break_placeholder`), long-polls `GET /v1/status/poll/{task_id}?wait=5` until a terminal status or the overall `docling-timeout-seconds` deadline (avoiding `DOCLING_SERVE_MAX_SYNC_WAIT=120` timeouts on large PDFs), and fetches `GET /v1/result/{task_id}`. Sanitizes literal `\\t`/real `\t` artifacts outside fenced code blocks and rewrites page-break placeholders into sequential ``\n\n<!-- page: N -->\n\n`` markers (always prepending page 1). On connection error, timeout, non-2xx HTTP, failed task status, or missing `document.md_content`, logs a warning and falls back to `OpenDataLoaderPdfExtractor` when `docling-fallback-to-open-data-loader=true` (otherwise throws `InvalidPdfException`).
+  - **`DoclingRulebookExtractor` (optional sidecar):** Submits multipart `POST {doclingUrl}/v1/convert/file/async` (`files`, `to_formats=md`, `do_ocr`, `md_page_break_placeholder`), long-polls `GET /v1/status/poll/{task_id}?wait=5` until a terminal status or the overall `docling-timeout-seconds` deadline (avoiding `DOCLING_SERVE_MAX_SYNC_WAIT=120` timeouts on large PDFs), and fetches `GET /v1/result/{task_id}`. Sanitizes literal `\\t`/real `\t` artifacts outside fenced code blocks via `MarkdownExtractorSupport` and rewrites page-break placeholders into sequential ``\n\n<!-- page: N -->\n\n`` markers (always prepending page 1). On connection error, timeout, non-2xx HTTP, failed task status, or missing `document.md_content`, logs a warning and falls back to `OpenDataLoaderPdfExtractor` when `docling-fallback-to-open-data-loader=true` (otherwise throws `InvalidPdfException`).
+  - **`MistralOcrRulebookExtractor` (optional cloud API):** Extends `AbstractCloudRulebookExtractor`. Automatically splits PDFs exceeding `max-chunk-bytes` (40 MiB default) or `max-pages-per-chunk` (500 default) via `PdfChunkSplitter`, uploads each chunk via `POST /v1/files` (`purpose=ocr`) to avoid Base64 heap spikes, executes `POST /v1/ocr` with `CloudApiRetrySupport` (`HTTP 429`/`502`/`503`/`504` and network retries respecting `Retry-After`), inlines separate `tables[]` placeholders, strips local image links (`![img-0.jpeg](img-0.jpeg)`), assembles global ``<!-- page: N -->`` markers, and deletes temporary remote files in a `finally` block (`DELETE /v1/files/{id}`). Fallback to OpenDataLoader defaults to `false` so scanned PDFs never silently lose OCR quality. Note: using cloud OCR sends PDF content to an external API — review privacy/licensing constraints for copyrighted rulebooks.
+  - **Adding another cloud provider (e.g., LlamaParse, Datalab/Marker):** Create a single `@Service` class extending `AbstractCloudRulebookExtractor`, implement `extractorId()` + `extractChunk(...)`, and bind its properties in `PdfExtractorProperties` / `application.yaml` — no changes to `DelegatingRulebookExtractor`, `ImportJobService`, or `RulebookController` are required.
   - **Optional `docling-serve` sidecar:** Defined in [`compose.yaml`](../compose.yaml) under `profiles: ["docling"]` (`quay.io/docling-project/docling-serve-cpu:latest`, `mem_limit: 4096m`, `DOCLING_SERVE_IDLE_UNLOAD_SECONDS: "300"`, persistent `ruleslawyer_docling_cache` volume, `/health` healthcheck).
 
 ### PDF Extractor Configuration (`ruleslawyer.pdf.*`)
@@ -98,7 +105,7 @@ Configured via [`PdfExtractorProperties`](../src/main/java/io/github/apollo55/ru
 
 | Property | Env Variable | Default | Description |
 |---|---|---|---|
-| `ruleslawyer.pdf.extractor` | `RULESLAWYER_PDF_EXTRACTOR` | `opendataloader` | Active extractor backend (`opendataloader` or `docling`) |
+| `ruleslawyer.pdf.extractor` | `RULESLAWYER_PDF_EXTRACTOR` | `opendataloader` | Active extractor backend (`opendataloader`, `docling`, or `mistral-ocr`) |
 | `ruleslawyer.pdf.use-struct-tree` | `RULESLAWYER_PDF_USE_STRUCT_TREE` | `true` | Whether OpenDataLoader uses the PDF structure tree when present |
 | `ruleslawyer.pdf.reading-order` | `RULESLAWYER_PDF_READING_ORDER` | `xycut` | OpenDataLoader reading order (`xycut` or `off`) |
 | `ruleslawyer.pdf.include-header-footer` | `RULESLAWYER_PDF_INCLUDE_HEADER_FOOTER` | `false` | Whether OpenDataLoader includes detected page headers and footers |
@@ -108,6 +115,17 @@ Configured via [`PdfExtractorProperties`](../src/main/java/io/github/apollo55/ru
 | `ruleslawyer.pdf.docling-fallback-to-open-data-loader` | `RULESLAWYER_PDF_DOCLING_FALLBACK_TO_OPEN_DATA_LOADER` | `true` | Automatically fall back to OpenDataLoader if Docling-Serve fails |
 | `ruleslawyer.pdf.docling-do-ocr` | `RULESLAWYER_PDF_DOCLING_DO_OCR` | `false` | Enable OCR inside Docling-Serve |
 | `ruleslawyer.pdf.docling-page-break-placeholder` | `RULESLAWYER_PDF_DOCLING_PAGE_BREAK_PLACEHOLDER` | `<!-- ruleslawyer-page-break -->` | Placeholder rewritten to sequential `<!-- page: N -->` markers |
+| `ruleslawyer.pdf.cloud.max-retries` | `RULESLAWYER_PDF_CLOUD_MAX_RETRIES` | `4` | Max retry attempts for cloud PDF APIs on HTTP `429`/`502`/`503`/`504` and network errors |
+| `ruleslawyer.pdf.cloud.initial-retry-delay-ms` | `RULESLAWYER_PDF_CLOUD_INITIAL_RETRY_DELAY_MS` | `1000` | Initial exponential backoff delay (ms) when no `Retry-After` header is present |
+| `ruleslawyer.pdf.cloud.max-retry-delay-ms` | `RULESLAWYER_PDF_CLOUD_MAX_RETRY_DELAY_MS` | `30000` | Upper cap (ms) for `Retry-After` hints and exponential backoff |
+| `ruleslawyer.pdf.mistral.api-key` | `MISTRAL_API_KEY` | `disabled` | Mistral API key for the `mistral-ocr` extractor |
+| `ruleslawyer.pdf.mistral.base-url` | `RULESLAWYER_PDF_MISTRAL_BASE_URL` | `https://api.mistral.ai` | Base URL of the Mistral OCR API |
+| `ruleslawyer.pdf.mistral.model` | `RULESLAWYER_PDF_MISTRAL_MODEL` | `mistral-ocr-latest` | Mistral OCR model identifier |
+| `ruleslawyer.pdf.mistral.timeout-seconds` | `RULESLAWYER_PDF_MISTRAL_TIMEOUT_SECONDS` | `600` | Overall deadline (seconds) for upload, retries, and OCR |
+| `ruleslawyer.pdf.mistral.max-chunk-bytes` | `RULESLAWYER_PDF_MISTRAL_MAX_CHUNK_BYTES` | `41943040` | Split threshold in bytes (40 MiB, below Mistral's 50 MB limit) |
+| `ruleslawyer.pdf.mistral.max-pages-per-chunk` | `RULESLAWYER_PDF_MISTRAL_MAX_PAGES_PER_CHUNK` | `500` | Max pages per Mistral OCR request chunk |
+| `ruleslawyer.pdf.mistral.delete-uploaded-file` | `RULESLAWYER_PDF_MISTRAL_DELETE_UPLOADED_FILE` | `true` | Delete temporary uploaded PDF from Mistral after OCR finishes |
+| `ruleslawyer.pdf.mistral.fallback-to-open-data-loader` | `RULESLAWYER_PDF_MISTRAL_FALLBACK_TO_OPEN_DATA_LOADER` | `false` | Optional fallback to OpenDataLoader on runtime Mistral OCR failures |
 
 ### Async Upload Jobs (`ImportJobService`)
 
@@ -331,7 +349,7 @@ flowchart LR
 
 | Method & Path | Content-Type / Parameters | Response & Status | Description |
 |---|---|---|---|
-| `POST /api/rulebooks` | `multipart/form-data`: `file` (PDF or `.md`/`.markdown`), `title`, `gameSystem`, `language` *(opt.)*, `extractor` *(opt., `opendataloader\|docling`)*, `readingOrder` *(opt., `xycut\|off`)*, `useStructTree` *(opt., bool)*, `async` *(opt., default `true` for PDF, `false` for Markdown)* | `202 Accepted` (`ImportJobResponse` + `Location`) or `201 Created` (`RulebookSummary`) | Imports a PDF (async by default via `DelegatingRulebookExtractor`) or Markdown file (sync by default). |
+| `POST /api/rulebooks` | `multipart/form-data`: `file` (PDF or `.md`/`.markdown`), `title`, `gameSystem`, `language` *(opt.)*, `extractor` *(opt., `opendataloader\|docling\|mistral-ocr`)*, `readingOrder` *(opt., `xycut\|off`)*, `useStructTree` *(opt., bool)*, `async` *(opt., default `true` for PDF, `false` for Markdown)* | `202 Accepted` (`ImportJobResponse` + `Location`) or `201 Created` (`RulebookSummary`) | Imports a PDF (async by default via `DelegatingRulebookExtractor`) or Markdown file (sync by default). |
 | `POST /api/rulebooks` | `text/markdown` or `text/x-markdown`: query `title`, `gameSystem`, `language` *(opt.)*, `async` *(opt., default `false`)*; body: Markdown text | `201 Created` (`RulebookSummary`) or `202 Accepted` (`ImportJobResponse` + `Location`) | Direct Markdown import without multipart wrapping, synchronously or asynchronously. |
 | `GET /api/rulebooks/jobs` | – | `200 OK` (`List<ImportJobResponse>`) | Lists tracked async import jobs ordered by `createdAt` descending. |
 | `GET /api/rulebooks/jobs/{jobId}` | Path `jobId` (`UUID`) | `200 OK` (`ImportJobResponse`) or `404 Not Found` | Polls status and final result (or safe error message) of an async import job. |
